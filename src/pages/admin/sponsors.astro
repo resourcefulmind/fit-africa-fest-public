@@ -1,0 +1,141 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../layouts/Staff.astro";
+import ConfirmRemove from "../../components/staff/ConfirmRemove.astro";
+import { afterEdit, field, fileField, messageFor, outcome, readAction } from "../../lib/content/admin";
+import { LOGO_MAX_BYTES } from "../../lib/content/logos";
+import type { ContentChange } from "../../lib/content/ordered";
+import { addSponsor, listSponsors, moveSponsor, removeSponsor, SPONSOR_LIMITS, type SponsorInput, updateSponsor } from "../../lib/content/sponsors";
+import "../../styles/admin-content.css";
+
+export const prerender = false;
+
+const me = Astro.locals.staff;
+if (!me) return Astro.redirect("/signin", 303);
+
+const LOGO_RULE = `PNG, JPEG, WebP or SVG, up to ${LOGO_MAX_BYTES / 1024} KB`;
+const FIELD_MESSAGES: Record<string, string> = {
+	"invalid-name": `Enter the Sponsor's name, up to ${SPONSOR_LIMITS.name} characters.`,
+	"invalid-website": "Enter the website as a full address starting with https://, or leave it empty.",
+	"invalid-logo": `The logo must be a ${LOGO_RULE}.`,
+};
+
+let code = Astro.url.searchParams.get("m") ?? "";
+let kept: SponsorInput = { name: "", website: "" };
+
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	const request = readAction(form);
+	const input: SponsorInput = { name: field(form, "name"), website: field(form, "website"), removeLogo: form.get("removeLogo") === "on" };
+	const logo = fileField(form, "logo");
+	const store = { db: env.DB, media: env.MEDIA };
+	let result: ContentChange = { ok: false, reason: "not-found" };
+	if (request) {
+		const now = Date.now();
+		const { action, id } = request;
+		if (action === "add") result = await addSponsor(store, input, logo, now);
+		else if (action === "update") result = await updateSponsor(store, id, input, logo, now);
+		else if (action === "remove") result = await removeSponsor(store, id);
+		else result = await moveSponsor(env.DB, id, action);
+	}
+	code = request ? outcome(request.action, result) : "not-found";
+	if (result.ok) {
+		await afterEdit(Astro.url.origin);
+		return Astro.redirect(`/admin/sponsors?m=${code}`, 303);
+	}
+	Astro.response.status = 422;
+	if (request?.action === "add") kept = input;
+}
+
+const message = messageFor(code, FIELD_MESSAGES);
+const sponsors = await listSponsors(env.DB);
+---
+
+<Staff title="Sponsors">
+	<h1>Sponsors</h1>
+	<p class="muted">
+		Logos show in this order on white tiles, in the Partners section of Home and on the Partners page. Upload a logo that reads on
+		white, such as a full-colour logo on a transparent background. A Sponsor without a logo shows its name.
+	</p>
+	{
+		message && (
+			<p class="notice" data-kind={code.endsWith("-ok") ? "ok" : "error"} role="status">
+				{message}
+			</p>
+		)
+	}
+
+	{sponsors.length === 0 && <p class="muted">No Sponsors yet. Home says Partners are to be announced.</p>}
+	<ol class="entries">
+		{
+			sponsors.map((sponsor, i) => (
+				<li>
+					{sponsor.logoUrl && <img class="thumb" src={sponsor.logoUrl} alt="" />}
+					<p class="title">{sponsor.name}</p>
+					{sponsor.website && <p class="meta">{sponsor.website}</p>}
+					<div class="actions">
+						<form method="post">
+							<input type="hidden" name="action" value="up" />
+							<input type="hidden" name="id" value={sponsor.id} />
+							<button type="submit" class="link" disabled={i === 0}>
+								Move up<span class="visually-hidden"> "{sponsor.name}"</span>
+							</button>
+						</form>
+						<form method="post">
+							<input type="hidden" name="action" value="down" />
+							<input type="hidden" name="id" value={sponsor.id} />
+							<button type="submit" class="link" disabled={i === sponsors.length - 1}>
+								Move down<span class="visually-hidden"> "{sponsor.name}"</span>
+							</button>
+						</form>
+						<ConfirmRemove id={sponsor.id} what={`"${sponsor.name}"`} />
+					</div>
+					<details>
+						<summary>Edit</summary>
+						<form method="post" class="stack" enctype="multipart/form-data">
+							<input type="hidden" name="action" value="update" />
+							<input type="hidden" name="id" value={sponsor.id} />
+							<label>
+								Name
+								<input name="name" required maxlength={SPONSOR_LIMITS.name} value={sponsor.name} />
+							</label>
+							<label>
+								Website <span class="hint">(optional)</span>
+								<input type="url" name="website" maxlength={SPONSOR_LIMITS.website} value={sponsor.website ?? ""} />
+							</label>
+							<label>
+								New logo <span class="hint">({LOGO_RULE}; leave empty to keep the current one)</span>
+								<input type="file" name="logo" accept="image/png,image/jpeg,image/webp,image/svg+xml" />
+							</label>
+							{sponsor.logoUrl && (
+								<label class="check">
+									<input type="checkbox" name="removeLogo" />
+									Remove the logo and show the name
+								</label>
+							)}
+							<button type="submit" class="button">Save</button>
+						</form>
+					</details>
+				</li>
+			))
+		}
+	</ol>
+
+	<h2>Add a Sponsor</h2>
+	<form method="post" class="stack" enctype="multipart/form-data" data-add>
+		<input type="hidden" name="action" value="add" />
+		<label>
+			Name
+			<input name="name" required maxlength={SPONSOR_LIMITS.name} value={kept.name ?? ""} />
+		</label>
+		<label>
+			Website <span class="hint">(optional)</span>
+			<input type="url" name="website" maxlength={SPONSOR_LIMITS.website} value={kept.website ?? ""} />
+		</label>
+		<label>
+			Logo <span class="hint">({LOGO_RULE}, optional)</span>
+			<input type="file" name="logo" accept="image/png,image/jpeg,image/webp,image/svg+xml" />
+		</label>
+		<button type="submit" class="button">Add Sponsor</button>
+	</form>
+</Staff>

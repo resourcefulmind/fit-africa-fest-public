@@ -1,0 +1,1181 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../layouts/Staff.astro";
+import {
+	activityDetail,
+	activityTime,
+	adminDashboard,
+	arrivedLines,
+	enquiriesDetail,
+	expectedLine,
+	failedEmailDetail,
+	failedEmailsDetail,
+	headingLine,
+	moreFailedEmails,
+	placesHeldLine,
+	sweatPassesLine,
+	refundsDetail,
+	takingsHeadroom,
+} from "../../lib/admin/dashboard";
+import { auditLabel } from "../../lib/audit";
+import { EVENT_DAY_START, lagosDay } from "../../lib/event";
+import { lagosLongDate } from "../../lib/lagos-time";
+import { naira } from "../../lib/money";
+import { withPaystackFee } from "../../lib/online/fee";
+
+export const prerender = false;
+
+// The middleware has already checked the role; this catches a page that is
+// ever reached without it.
+const staff = Astro.locals.staff;
+if (!staff) return Astro.redirect("/signin", 303);
+
+const now = Date.now();
+const d = await adminDashboard(env.DB, now);
+const { places, takings, rooms } = d;
+
+const pct = (n: number, of: number) => `${of > 0 ? Math.min(100, Math.max(0, (n / of) * 100)).toFixed(2) : 0}%`;
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+// Needs action: one row per kind of job, each linking to where it is done.
+type Action =
+	| { kind: "warning"; title: string; detail: string; href: string; go: string }
+	| { kind: "open"; n: number; title: string; detail: string; links: { href: string; go: string }[] }
+	| { kind: "clear"; title: string };
+
+const failed = d.failedEmails;
+const actions: Action[] = [
+	...(takings.warning
+		? [
+				{
+					kind: "warning" as const,
+					title: `Online Takings past ${naira(takings.warnFromKobo)}`,
+					detail: `${naira(Math.max(0, takings.limitKobo - takings.takingsKobo))} left before the ${naira(takings.limitKobo)} Paystack limit. Upgrade the Paystack account if the committee now has a corporate bank account.`,
+					href: "#money",
+					go: "See Online Takings",
+				},
+			]
+		: []),
+	d.refunds.length > 0
+		? {
+				kind: "open",
+				n: d.refunds.length,
+				title: d.refunds.length === 1 ? "Refund due" : "Refunds due",
+				detail: refundsDetail(d.refunds),
+				links: [{ href: "/admin/refunds", go: "Open Refunds" }],
+			}
+		: { kind: "clear", title: "No refunds due" },
+	d.enquiries.count > 0
+		? {
+				kind: "open",
+				n: d.enquiries.count,
+				title: d.enquiries.count === 1 ? "New Partner enquiry" : "New Partner enquiries",
+				detail: enquiriesDetail(d.enquiries, now),
+				links: [{ href: "/admin/partners", go: "Open Partner enquiries" }],
+			}
+		: { kind: "clear", title: "No new Partner enquiries" },
+	// Only on the day, so it has no all-clear row the rest of the year.
+	...(d.checkIns.conflicts > 0
+		? [
+				{
+					kind: "open" as const,
+					n: d.checkIns.conflicts,
+					title: d.checkIns.conflicts === 1 ? "Door conflict" : "Door conflicts",
+					detail: "A Ticket checked in on two phones. The earlier Check-in counts.",
+					links: [{ href: "/admin/door", go: "Open Door" }],
+				},
+			]
+		: []),
+	failed.length > 0
+		? {
+				kind: "open",
+				n: failed.length,
+				title: failed.length === 1 ? "Ticket email not sent" : "Ticket emails not sent",
+				detail:
+					failed.length === 1
+						? failedEmailDetail(failed[0])
+						: failedEmailsDetail(failed.length),
+				links: failed.slice(0, 5).map((f) => ({
+					href: `/rep/sales/${f.registrationId}#ticket-emails`,
+					go: failed.length === 1 ? "Resend the Ticket" : `Resend to ${f.name}`,
+				})),
+			}
+		: { kind: "clear", title: "Every Ticket email sent or on its way" },
+];
+const nothingToDo = actions.every((a) => a.kind === "clear");
+const moreFailed = Math.max(0, failed.length - 5);
+
+// Places: the bar's numbers are printed inside it only where a segment is wide enough to hold them.
+const fits = (n: number) => n / Math.max(1, places.capacity) >= 0.06;
+const holdMinutes = places.holdEndsAt === null ? 0 : Math.max(1, Math.ceil((places.holdEndsAt - now) / 60_000));
+
+// Rooms.
+const roomState = rooms.availability.state;
+const roomsFree = Math.max(0, rooms.block - rooms.sold - rooms.held);
+const lastRoomDay = rooms.cutoffAt === null ? null : rooms.cutoffAt - 1;
+const roomDaysLeft = lastRoomDay === null ? null : lagosDay(lastRoomDay) - lagosDay(now);
+const roomSub =
+	roomState === "sold-out"
+		? "Rooms Sold Out. Guests can still register without a room."
+		: roomState === "closed" && lastRoomDay !== null
+			? `The Room Cut-off was ${lagosLongDate(lastRoomDay, { year: false })}, so nobody can add a room now.`
+			: `${roomsFree} left, ${rooms.held === 0 ? "none" : rooms.held} held right now.`;
+const roomPrice = rooms.availability.state === "not-offered" ? null : rooms.availability.priceKobo;
+
+// Money.
+const toWarn = Math.max(0, takings.warnFromKobo - takings.takingsKobo);
+const toLimit = Math.max(0, takings.limitKobo - takings.takingsKobo);
+const paymentsLeft = d.priceKobo > 0 ? Math.floor(toLimit / withPaystackFee(d.priceKobo)) : 0;
+const maxOwed = Math.max(1, ...d.reps.map((r) => r.owedKobo));
+const repSales = d.reps.reduce((sum, r) => sum + r.sales, 0);
+---
+
+<Staff title="Admin" wide counts={{ refunds: d.refunds.length, enquiries: d.enquiries.count }}>
+	<div class="dash-head">
+		<h1>Admin</h1>
+		<p class="meta">{headingLine(now, EVENT_DAY_START)}</p>
+	</div>
+
+	<section class="block needs" aria-labelledby="needs-h" data-testid="needs-action">
+		<h2 id="needs-h" class="block-h">Needs action</h2>
+		{
+			nothingToDo ? (
+				<p class="all-clear">
+					Nothing needs you right now: no refunds are due, no Partner enquiries are waiting and no Ticket emails have failed.
+				</p>
+			) : (
+				<ul class="actions">
+					{actions.map((a) =>
+						a.kind === "clear" ? (
+							<li class="action is-clear">
+								<span class="action-n">0</span>
+								<span class="action-body">
+									<span class="action-title">{a.title}</span>
+								</span>
+							</li>
+						) : a.kind === "warning" ? (
+							<li class="action is-alert" data-testid="takings-warning">
+								<a href={a.href}>
+									<span class="action-n" aria-hidden="true">
+										!
+									</span>
+									<span class="action-body">
+										<span class="action-title">{a.title}</span>
+										<span class="action-detail">{a.detail}</span>
+										<span class="action-go">
+											{a.go}
+											<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+												<path d="m9 5.5 6.5 6.5L9 18.5" />
+											</svg>
+										</span>
+									</span>
+								</a>
+							</li>
+						) : a.links.length === 1 ? (
+							<li class="action">
+								<a href={a.links[0].href}>
+									<span class="action-n">{a.n}</span>
+									<span class="action-body">
+										<span class="action-title">{a.title}</span>
+										<span class="action-detail">{a.detail}</span>
+										<span class="action-go">
+											{a.links[0].go}
+											<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+												<path d="m9 5.5 6.5 6.5L9 18.5" />
+											</svg>
+										</span>
+									</span>
+								</a>
+							</li>
+						) : (
+							<li class="action is-list">
+								<div>
+									<span class="action-n">{a.n}</span>
+									<span class="action-body">
+										<span class="action-title">{a.title}</span>
+										<span class="action-detail">{a.detail}</span>
+										{a.links.map((l) => (
+											<a class="action-go" href={l.href}>
+												{l.go}
+											</a>
+										))}
+										{moreFailed > 0 && <span class="action-detail">{moreFailedEmails(moreFailed)}</span>}
+									</span>
+								</div>
+							</li>
+						),
+					)}
+				</ul>
+			)
+		}
+	</section>
+
+	<div class="row-2">
+		<section class="block places" aria-labelledby="places-h" data-testid="places">
+			<h2 id="places-h" class="block-h">Places <a class="block-link" href="/admin/people">Find someone</a></h2>
+			<p class="headline">
+				<span class="num" data-testid="places-sold">{places.sold}</span>{" "}
+				<span class="of">of {places.capacity} Places sold</span>
+			</p>
+			<p class="sub">{placesHeldLine(places.held, places.free)}</p>
+			<p class="sub" data-testid="expected">
+				{expectedLine(d.expected)} <a href="/admin/people">See everyone</a>
+			</p>
+			{
+				arrivedLines(d.expected).map((line) => (
+					<p class="sub" data-testid="arrived">
+						{line}
+					</p>
+				))
+			}
+			<p class="sub" data-testid="sweat-passes">
+				{sweatPassesLine(d.sweatPasses)} They are free and take no Place.{" "}
+				<a href="/admin/sweat-passes.csv" download>Download them (CSV)</a>
+			</p>
+			<p class="sub door-line" data-testid="check-ins">
+				<span class="door-l">Checked in</span>
+				<span class="door-k"><i class="sw sw-held"></i>Morning Workout <b>{d.checkIns.sweat}</b></span>
+				<span class="door-k"><i class="sw sw-guest"></i><i class="sw sw-plus"></i>The Rave <b>{d.checkIns.rave}</b></span>
+				<a class="text-link" href="/admin/door">Open Door</a>
+			</p>
+			<div
+				class="pbar"
+				role="img"
+				aria-label={`${plural(places.guests, "Guest")}, ${plural(places.plusOnes, "Plus-One")}, ${places.held} held, ${places.free} free, of ${places.capacity} Places`}
+			>
+				<span class="seg seg-guest" style={`width:${pct(places.guests, places.capacity)}`}>{fits(places.guests) && places.guests}</span>
+				<span class="seg seg-plus" style={`width:${pct(places.plusOnes, places.capacity)}`}>{fits(places.plusOnes) && places.plusOnes}</span>
+				<span class="seg seg-held" style={`width:${pct(places.held, places.capacity)}`}></span>
+				<span class="seg seg-free" style={`width:${pct(places.free, places.capacity)}`}>
+					{places.free / Math.max(1, places.capacity) >= 0.2 && `${places.free} free`}
+				</span>
+			</div>
+			<ul class="key">
+				<li><span class="sw sw-guest" aria-hidden="true"></span>Guests <b data-testid="guests">{places.guests}</b></li>
+				<li><span class="sw sw-plus" aria-hidden="true"></span>Plus-Ones <b data-testid="plus-ones">{places.plusOnes}</b></li>
+				<li><span class="sw sw-held" aria-hidden="true"></span>Held now <b>{places.held}</b></li>
+				<li><span class="sw sw-free" aria-hidden="true"></span>Free <b>{places.free}</b></li>
+			</ul>
+			<table class="tbl">
+				<caption class="visually-hidden">Places sold, by how they were sold</caption>
+				<thead>
+					<tr>
+						<th scope="col">How it sold</th>
+						<th scope="col" class="r">Registrations</th>
+						<th scope="col" class="r">Places</th>
+					</tr>
+				</thead>
+				<tbody>
+					<tr data-testid="channel-online">
+						<th scope="row">Online</th>
+						<td class="r">{places.online.registrations}</td>
+						<td class="r">{places.online.places}</td>
+					</tr>
+					<tr data-testid="channel-assisted">
+						<th scope="row">Assisted Sales</th>
+						<td class="r">{places.assisted.registrations}</td>
+						<td class="r">{places.assisted.places}</td>
+					</tr>
+					{places.committee > 0 && (
+						<tr data-testid="channel-committee">
+							<th scope="row"><a href="/admin/committee">Committee Guests</a>, free</th>
+							<td class="r">{places.committee}</td>
+							<td class="r">{places.committee}</td>
+						</tr>
+					)}
+					<tr class="tbl-hold">
+						<th scope="row">Holds right now</th>
+						<td class="r">{places.holdRegistrations}</td>
+						<td class="r">{places.held}</td>
+					</tr>
+				</tbody>
+			</table>
+			<p class="note">
+				{
+					places.holdEndsAt === null
+						? "A Hold keeps Places for 30 minutes while a Guest pays online. None is running now."
+						: `A Hold keeps Places for 30 minutes while a Guest pays online; the oldest one now ends in ${plural(holdMinutes, "minute")}.`
+				}
+			</p>
+		</section>
+
+		<section class="block rooms" aria-labelledby="rooms-h" data-testid="rooms" data-state={roomState}>
+			{
+				roomState === "not-offered" ? (
+					<>
+						<h2 id="rooms-h" class="block-h">Rooms</h2>
+						<p class="headline">
+							<span class="of">Not offered yet</span>
+						</p>
+						<p class="sub">Guests cannot add Accommodation until the room price and the Room Block are set.</p>
+						<p>
+							<a class="text-link" href="/admin/settings#rooms">
+								Set them in Settings
+							</a>
+						</p>
+					</>
+				) : (
+					<>
+						<h2 id="rooms-h" class="block-h">
+							Rooms{" "}
+							<a class="block-link" href="/admin/rooms.csv" download>
+								Room list (CSV)
+							</a>
+						</h2>
+						<p class="headline">
+							<span class="num" data-testid="rooms-sold">{rooms.sold}</span>{" "}
+							<span class="of">of {rooms.block} rooms sold</span>
+						</p>
+						<p class="sub">{roomSub}</p>
+						{rooms.block <= 100 && (
+							<div
+								class="rgrid"
+								role="img"
+								aria-label={`${rooms.sold} rooms sold, ${rooms.held} held, ${roomsFree} free, of ${rooms.block} in the Room Block`}
+							>
+								{Array.from({ length: rooms.block }, (_, i) => (
+									<span class:list={["rc", { "rc-sold": i < rooms.sold, "rc-held": i >= rooms.sold && i < rooms.sold + rooms.held }]} />
+								))}
+							</div>
+						)}
+						{lastRoomDay === null ? (
+							<p class="sub">
+								No Room Cut-off is set, so rooms stay open.{" "}
+								<a class="text-link" href="/admin/settings#rooms">
+									Set it in Settings
+								</a>
+							</p>
+						) : roomState === "closed" ? null : (
+							<p class="headline headline-2">
+								<span class="num num-sm">
+									{roomDaysLeft === 0 ? "Today" : plural(roomDaysLeft!, "day")}
+								</span>{" "}
+								<span class="of">
+									{roomDaysLeft === 0
+										? `is the last day to add a room, ${lagosLongDate(lastRoomDay, { year: false })}`
+										: `to the Room Cut-off on ${lagosLongDate(lastRoomDay, { year: false })}`}
+								</span>
+							</p>
+						)}
+						<dl class="facts">
+							<div>
+								<dt>Room price</dt>
+								<dd>{roomPrice === null ? "Not set" : naira(roomPrice)}</dd>
+							</div>
+						</dl>
+					</>
+				)
+			}
+		</section>
+	</div>
+
+	<section class="block money" aria-labelledby="money-h" id="money">
+		<h2 id="money-h" class="block-h">Money</h2>
+		<div class="money-grid">
+			<section class:list={["takings", { "is-warning": takings.warning }]} aria-labelledby="takings-h" data-testid="takings-panel">
+				<h3 id="takings-h" class="sub-h">Online Takings</h3>
+				<p class="headline" data-testid="takings">
+					<span class="num num-money">{naira(takings.takingsKobo)}</span>{" "}
+					<span class="of">of the {naira(takings.limitKobo)} Paystack limit</span>
+				</p>
+				<div class="meter-warn" aria-hidden="true">
+					<span style={`left:${pct(takings.warnFromKobo, takings.limitKobo)}`}>Warning from ₦6.5m</span>
+				</div>
+				<div
+					class="meter"
+					role="img"
+					aria-label={`${naira(takings.takingsKobo)} of ${naira(takings.limitKobo)}, warning from ${naira(takings.warnFromKobo)}`}
+				>
+					<span class="meter-fill" style={`width:${pct(takings.takingsKobo, takings.limitKobo)}`}></span>
+					<span class="meter-mark" style={`left:${pct(takings.warnFromKobo, takings.limitKobo)}`}></span>
+				</div>
+				<div class="meter-scale" aria-hidden="true"><span>₦0</span><span>Paystack limit ₦8m</span></div>
+				{
+					takings.warning ? (
+						<div role="status">
+							<p class="warn-text">
+								<strong>Online Takings have passed {naira(takings.warnFromKobo)}.</strong>
+							</p>
+							<p class="warn-text">{takingsHeadroom(toLimit, takings.limitKobo, d.priceKobo)}</p>
+							<p class="warn-text">
+								{paymentsLeft > 0 ? "Online checkout closes on its own before the limit, and Reps keep selling." : "Reps keep selling."}
+							</p>
+							<p class="warn-text">Upgrade the Paystack account now if the committee has a corporate bank account.</p>
+						</div>
+					) : (
+						<p class="note">
+							{naira(toWarn)} before the warning, and {naira(toLimit)} before online checkout closes.
+						</p>
+					)
+				}
+				<dl class="ledger" data-testid="ledger">
+					<div>
+						<dt>Online Takings</dt>
+						<dd>{naira(takings.takingsKobo)}</dd>
+					</div>
+					<div>
+						<dt>Assisted Sales</dt>
+						<dd data-testid="assisted-money">{naira(d.assistedKobo)}</dd>
+					</div>
+					<div class="ledger-total">
+						<dt>Total money in</dt>
+						<dd data-testid="total-money">{naira(takings.takingsKobo + d.assistedKobo)}</dd>
+					</div>
+					<div class="ledger-sub">
+						<dt>Of that, still with Reps</dt>
+						<dd>{naira(d.withRepsKobo)}</dd>
+					</div>
+				</dl>
+				<p class="note">
+					Online Takings is every payment Paystack verified, Tickets and rooms, including any still to refund.
+				</p>
+				<p class="note">Assisted Sales is what Reps collected in cash or by transfer, rooms included.</p>
+			</section>
+
+			<section class="reps" aria-labelledby="reps-h" data-testid="rep-balances">
+				<h3 id="reps-h" class="sub-h">
+					Rep balances <a class="block-link" href="/admin/handovers">Record a Handover</a>
+				</h3>
+				<p class="note">Cash and transfers each Rep has collected and not yet handed over, largest first.</p>
+				{
+					d.reps.length === 0 ? (
+						<p class="sub">
+							No Reps yet. <a class="text-link" href="/admin/staff">Add one in Staff</a>
+						</p>
+					) : (
+						<table class="tbl tbl-reps">
+							<caption class="visually-hidden">Rep balances, largest first</caption>
+							<thead>
+								<tr>
+									<th scope="col">Rep</th>
+									<th scope="col" class="r">Sales</th>
+									<th scope="col" class="r">Owes</th>
+								</tr>
+							</thead>
+							<tbody>
+								{d.reps.map((r) => (
+									<tr class:list={{ "is-zero": r.owedKobo === 0 }}>
+										<th scope="row">
+											{r.name}
+											{!r.active && <span class="removed"> (removed)</span>}
+											<span class="rbar" aria-hidden="true">
+												<span style={`width:${pct(r.owedKobo, maxOwed)}`} />
+											</span>
+										</th>
+										<td class="r">{r.sales}</td>
+										<td class="r">{naira(r.owedKobo)}</td>
+									</tr>
+								))}
+							</tbody>
+							<tfoot>
+								<tr>
+									<th scope="row">With Reps</th>
+									<td class="r">{repSales}</td>
+									<td class="r">{naira(d.withRepsKobo)}</td>
+								</tr>
+							</tfoot>
+						</table>
+					)
+				}
+			</section>
+		</div>
+	</section>
+
+	<section class="block activity" aria-labelledby="activity-h" data-testid="activity">
+		<h2 id="activity-h" class="block-h">Recent activity <a class="block-link" href="/admin/audit">Full audit log</a></h2>
+		{
+			d.activity.length === 0 ? (
+				<p class="sub">Nothing has happened yet. Sales, payments, Handovers and changes show here as they happen.</p>
+			) : (
+				<ol class="feed">
+					{d.activity.map((a) => (
+						<li>
+							<time class="feed-t" datetime={new Date(a.at).toISOString()}>
+								{activityTime(a.at, now)}
+							</time>
+							<strong class="feed-what">{auditLabel(a.action)}</strong>
+							<span class="feed-detail">{activityDetail(a)}</span>
+							<span class="feed-by">
+								<span class="visually-hidden">By </span>
+								{a.actorName ?? "System"}
+							</span>
+						</li>
+					))}
+				</ol>
+			)
+		}
+	</section>
+</Staff>
+
+<style>
+	.dash-head {
+		margin-bottom: var(--space-6);
+	}
+
+	.dash-head h1 {
+		margin: 0;
+	}
+
+	.meta {
+		margin: var(--space-2) 0 0;
+		color: var(--color-muted-on-ink);
+	}
+
+	/* Blocks: rules, not boxes */
+	.block {
+		border-top: 2px solid var(--color-card);
+		padding-top: var(--space-3);
+		margin-bottom: var(--space-7);
+		min-width: 0;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.block-h,
+	.sub-h {
+		display: flex;
+		justify-content: space-between;
+		align-items: baseline;
+		gap: var(--space-3);
+		margin: 0 0 var(--space-4);
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+		line-height: var(--leading-label);
+	}
+
+	.sub-h {
+		margin-bottom: var(--space-3);
+	}
+
+	.block-link,
+	.text-link {
+		font-size: 15px;
+		font-weight: var(--weight-semibold);
+		letter-spacing: 0;
+		text-transform: none;
+		color: var(--color-neon);
+		text-underline-offset: 3px;
+		white-space: nowrap;
+	}
+
+	.headline {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 0 var(--space-3);
+		margin: 0;
+		max-width: none;
+	}
+
+	.num {
+		font-family: var(--font-display);
+		font-size: 64px;
+		line-height: 1;
+		text-transform: uppercase;
+	}
+
+	.num-money {
+		font-size: 48px;
+	}
+
+	.num-sm {
+		font-size: var(--text-numeral);
+	}
+
+	.of {
+		font-size: 18px;
+		font-weight: var(--weight-semibold);
+	}
+
+	.sub {
+		margin: var(--space-2) 0 var(--space-4);
+		font-size: 17px;
+	}
+
+	.note {
+		margin: var(--space-3) 0 0;
+		color: var(--color-muted-on-ink);
+		font-size: 15px;
+		max-width: 60ch;
+	}
+
+	/* Needs action */
+	.actions {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+
+	.action {
+		border-bottom: 1px solid var(--color-line-on-ink);
+	}
+
+	.action > a,
+	.action > div,
+	.action.is-clear {
+		display: grid;
+		grid-template-columns: 48px 1fr;
+		gap: var(--space-3);
+		align-items: start;
+		padding: var(--space-4) 0;
+		color: var(--color-card);
+		text-decoration: none;
+	}
+
+	.action > a:hover .action-title {
+		text-decoration: underline;
+		text-underline-offset: 3px;
+	}
+
+	.action-n {
+		font-family: var(--font-display);
+		font-size: var(--text-numeral);
+		line-height: 1;
+	}
+
+	.action-body {
+		display: grid;
+		gap: var(--space-1);
+		justify-items: start;
+	}
+
+	.action-title {
+		font-size: 18px;
+		font-weight: var(--weight-heavy);
+		line-height: 1.3;
+	}
+
+	.action-detail {
+		color: var(--color-muted-on-ink);
+		font-size: 15px;
+		overflow-wrap: anywhere;
+	}
+
+	.action-go {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+		min-height: 32px;
+		margin-top: var(--space-1);
+		color: var(--color-neon);
+		font-size: 15px;
+		font-weight: var(--weight-semibold);
+	}
+
+	.is-list .action-go {
+		text-underline-offset: 3px;
+	}
+
+	.chev {
+		width: 16px;
+		height: 16px;
+	}
+
+	.is-clear .action-n,
+	.is-clear .action-title {
+		color: var(--color-muted-on-ink);
+	}
+
+	.is-clear .action-title {
+		font-weight: var(--weight-semibold);
+		font-size: 16px;
+		padding-top: var(--space-2);
+	}
+
+	.all-clear {
+		margin: 0;
+		padding: var(--space-4) 0;
+		font-size: 18px;
+		font-weight: var(--weight-semibold);
+		max-width: 52ch;
+	}
+
+	/* Places bar: neon is the Guest, blue the Plus-One, white a live Hold */
+	.pbar {
+		display: flex;
+		height: 44px;
+		background: rgba(255, 255, 255, 0.08);
+		margin-bottom: var(--space-3);
+	}
+
+	.seg {
+		display: flex;
+		align-items: center;
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
+		padding-left: var(--space-2);
+		font-size: 14px;
+		font-weight: var(--weight-heavy);
+	}
+
+	.seg:empty {
+		padding: 0;
+	}
+
+	.seg-guest {
+		background: var(--color-neon);
+		color: var(--color-ink);
+	}
+
+	.seg-plus {
+		background: var(--color-electric-blue);
+		color: var(--color-card);
+		box-shadow: inset 1px 0 0 var(--color-ink);
+	}
+
+	.seg-held {
+		background: var(--color-card);
+		padding: 0;
+		box-shadow: inset 1px 0 0 var(--color-ink);
+	}
+
+	.seg-free {
+		color: var(--color-muted-on-ink);
+		font-weight: var(--weight-semibold);
+	}
+
+	.key {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-2) var(--space-5);
+		list-style: none;
+		margin: 0 0 var(--space-5);
+		padding: 0;
+		font-size: 15px;
+	}
+
+	.key li {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+	}
+
+	.key b {
+		font-weight: var(--weight-heavy);
+	}
+
+	/* The Door line: a key of each half of the day, like the Places key. */
+	.door-line {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-2) var(--space-4);
+	}
+
+	.door-l {
+		flex-basis: 100%;
+		color: var(--color-muted-on-ink);
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+	}
+
+	.door-k {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+	}
+
+	.door-k b {
+		font-weight: var(--weight-heavy);
+	}
+
+	.sw {
+		width: 22px;
+		height: 10px;
+		display: inline-block;
+	}
+
+	.sw-guest {
+		background: var(--color-neon);
+	}
+
+	.sw-plus {
+		background: var(--color-electric-blue);
+		outline: 1px solid var(--color-card);
+		outline-offset: -1px;
+	}
+
+	.sw-held {
+		background: var(--color-card);
+	}
+
+	.sw-free {
+		background: rgba(255, 255, 255, 0.08);
+		outline: 1px solid var(--color-line-on-ink);
+		outline-offset: -1px;
+	}
+
+	/* Tables */
+	.tbl {
+		width: 100%;
+		border-collapse: collapse;
+		font-size: 16px;
+	}
+
+	.tbl th,
+	.tbl td {
+		padding: var(--space-3) 0;
+		border-bottom: 1px solid var(--color-line-on-ink);
+		text-align: left;
+		vertical-align: baseline;
+	}
+
+	.tbl thead th {
+		padding-top: 0;
+		color: var(--color-muted-on-ink);
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+	}
+
+	.tbl tbody th {
+		font-weight: var(--weight-semibold);
+	}
+
+	.tbl .r {
+		text-align: right;
+		padding-left: var(--space-4);
+		white-space: nowrap;
+	}
+
+	.tbl td {
+		font-weight: var(--weight-heavy);
+	}
+
+	.tbl-hold th,
+	.tbl-hold td {
+		color: var(--color-muted-on-ink);
+		font-weight: var(--weight-semibold);
+	}
+
+	.tbl tfoot th,
+	.tbl tfoot td {
+		border-bottom: 0;
+		border-top: 2px solid var(--color-card);
+		font-weight: var(--weight-heavy);
+	}
+
+	.rbar {
+		display: block;
+		height: 4px;
+		margin-top: 6px;
+		background: rgba(255, 255, 255, 0.08);
+	}
+
+	.rbar span {
+		display: block;
+		height: 100%;
+		background: var(--color-muted-on-ink);
+	}
+
+	.is-zero th,
+	.is-zero td,
+	.removed {
+		color: var(--color-muted-on-ink);
+	}
+
+	/* Rooms */
+	.rgrid {
+		display: grid;
+		grid-template-columns: repeat(10, 1fr);
+		gap: 4px;
+		max-width: 360px;
+		margin-bottom: var(--space-5);
+	}
+
+	.rc {
+		aspect-ratio: 1;
+		border: 1.5px solid var(--color-muted-on-ink);
+	}
+
+	.rc-sold {
+		background: var(--color-card);
+		border-color: var(--color-card);
+	}
+
+	.rc-held {
+		background: repeating-linear-gradient(135deg, var(--color-card) 0 2px, transparent 2px 6px);
+	}
+
+	.facts {
+		margin: 0;
+	}
+
+	.facts div {
+		display: flex;
+		justify-content: space-between;
+		align-items: baseline;
+		gap: var(--space-4);
+		padding: var(--space-3) 0;
+		border-bottom: 1px solid var(--color-line-on-ink);
+	}
+
+	.facts dt {
+		color: var(--color-muted-on-ink);
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+	}
+
+	.facts dd {
+		margin: 0;
+		font-weight: var(--weight-heavy);
+		text-align: right;
+	}
+
+	.headline-2 {
+		margin-bottom: var(--space-4);
+	}
+
+	/* Money: white only, so neon and blue keep meaning Guest and Plus-One */
+	.money-grid {
+		display: grid;
+		gap: var(--space-7);
+	}
+
+	.meter-warn {
+		position: relative;
+		height: 20px;
+		margin-top: var(--space-4);
+		color: var(--color-muted-on-ink);
+		font-size: 13px;
+	}
+
+	.meter-warn span {
+		position: absolute;
+		bottom: 4px;
+		transform: translateX(-100%);
+		padding-right: var(--space-2);
+		white-space: nowrap;
+	}
+
+	.meter {
+		position: relative;
+		height: 16px;
+		background: rgba(255, 255, 255, 0.12);
+	}
+
+	.meter-fill {
+		position: absolute;
+		inset: 0 auto 0 0;
+		background: var(--color-card);
+	}
+
+	.meter-mark {
+		position: absolute;
+		top: -6px;
+		bottom: -6px;
+		width: 2px;
+		margin-left: -1px;
+		background: var(--color-card);
+	}
+
+	.meter-scale {
+		display: flex;
+		justify-content: space-between;
+		margin-top: var(--space-2);
+		color: var(--color-muted-on-ink);
+		font-size: 13px;
+	}
+
+	.takings.is-warning {
+		background: var(--color-paper);
+		color: var(--color-ink);
+		padding: var(--space-5) var(--space-4);
+		margin-inline: calc(-1 * var(--space-4));
+	}
+
+	.is-warning .meter-warn,
+	.is-warning .meter-scale,
+	.is-warning .note,
+	.is-warning .ledger dt {
+		color: var(--color-muted-on-paper);
+	}
+
+	.is-warning .meter {
+		background: var(--color-line-on-paper);
+	}
+
+	.is-warning .meter-fill,
+	.is-warning .meter-mark {
+		background: var(--color-ink);
+	}
+
+	.is-warning .ledger div {
+		border-color: var(--color-line-on-paper);
+	}
+
+	.is-warning .ledger .ledger-total {
+		border-top-color: var(--color-ink);
+	}
+
+	.warn-text {
+		margin: var(--space-3) 0 0;
+		max-width: 60ch;
+		font-size: 16px;
+	}
+
+	.warn-text:first-of-type {
+		margin-top: var(--space-4);
+		font-size: 18px;
+	}
+
+	.ledger {
+		margin: var(--space-6) 0 0;
+	}
+
+	.ledger div {
+		display: flex;
+		justify-content: space-between;
+		gap: var(--space-4);
+		padding: var(--space-3) 0;
+		border-bottom: 1px solid var(--color-line-on-ink);
+	}
+
+	.ledger dt {
+		color: var(--color-muted-on-ink);
+	}
+
+	.ledger dd {
+		margin: 0;
+		font-weight: var(--weight-heavy);
+		text-align: right;
+	}
+
+	.ledger .ledger-total {
+		border-top: 2px solid var(--color-card);
+		border-bottom: 0;
+	}
+
+	.ledger .ledger-total dt {
+		color: inherit;
+		font-weight: var(--weight-heavy);
+	}
+
+	.ledger .ledger-total dd {
+		font-size: 20px;
+	}
+
+	.ledger .ledger-sub {
+		border-bottom: 0;
+		padding-top: 0;
+		font-size: 15px;
+	}
+
+	.ledger .ledger-sub dd {
+		font-weight: var(--weight-semibold);
+	}
+
+	.reps .note {
+		margin: 0 0 var(--space-4);
+	}
+
+	/* Recent activity */
+	.feed {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+
+	.feed li {
+		display: grid;
+		grid-template-columns: 1fr auto;
+		gap: 2px var(--space-3);
+		padding: var(--space-3) 0;
+		border-bottom: 1px solid var(--color-line-on-ink);
+	}
+
+	.feed-what {
+		grid-column: 1;
+		font-weight: var(--weight-heavy);
+	}
+
+	.feed-t {
+		grid-column: 2;
+		grid-row: 1;
+		color: var(--color-muted-on-ink);
+		font-size: 14px;
+		white-space: nowrap;
+	}
+
+	.feed-detail {
+		grid-column: 1 / -1;
+		font-size: 15px;
+		overflow-wrap: anywhere;
+	}
+
+	.feed-by {
+		grid-column: 1 / -1;
+		color: var(--color-muted-on-ink);
+		font-size: 14px;
+	}
+
+	@media (min-width: 900px) {
+		.actions {
+			display: grid;
+			grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+			border-bottom: 1px solid var(--color-line-on-ink);
+		}
+
+		.action {
+			border-bottom: 0;
+			padding-right: var(--space-5);
+		}
+
+		.action + .action {
+			border-left: 1px solid var(--color-line-on-ink);
+			padding-left: var(--space-5);
+		}
+
+		.row-2 {
+			display: grid;
+			grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+			gap: var(--space-7);
+		}
+
+		.money-grid {
+			grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+		}
+
+		.takings.is-warning {
+			margin: 0;
+			padding: var(--space-5);
+		}
+
+		.num {
+			font-size: 80px;
+		}
+
+		.num-sm {
+			font-size: var(--text-numeral);
+		}
+
+		.num-money {
+			font-size: 64px;
+		}
+
+		.feed li {
+			grid-template-columns: 120px minmax(0, 1.1fr) minmax(0, 1.4fr) minmax(0, 0.8fr);
+			align-items: baseline;
+			gap: var(--space-4);
+		}
+
+		.feed-t,
+		.feed-what,
+		.feed-detail,
+		.feed-by {
+			grid-column: auto;
+			grid-row: auto;
+		}
+
+		.feed-t {
+			order: -1;
+		}
+	}
+</style>

@@ -1,0 +1,9 @@
+---
+export const prerender = false;
+
+// People replaced Guests (docs/specs/people.md): an old link or bookmark opens
+// People showing Tickets only, keeping its search.
+const query = (Astro.url.searchParams.get("q") ?? "").trim();
+const to = new URLSearchParams({ type: "tickets", ...(query ? { q: query } : {}) });
+return Astro.redirect(`/admin/people?${to}`, 301);
+---

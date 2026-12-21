@@ -1,0 +1,97 @@
+/*
+ * Design tokens: the one source of brand colour, type, space, radius and motion.
+ * Values come from DESIGN.md and .impeccable/design.json; change them here and
+ * nowhere else. Components use var(--…) only, never a raw hex or font name.
+ */
+:root {
+	/* Colour */
+	--color-ink: #0b0c0e;
+	--color-paper: #f3f3ef;
+	--color-card: #ffffff;
+	--color-neon: #e6ff3a; /* the brand and the Guest */
+	--color-electric-blue: #1f2cff; /* the Plus-One, nothing else */
+	/* The keyboard focus ring: neon on ink and blue; a paper, white or neon surface sets it to ink. */
+	--focus-ring: var(--color-neon);
+	--color-stop: #d7262e; /* the Door's refusals, nothing else: 4.99:1 with white */
+	--color-muted-on-paper: #5d6066;
+	--color-muted-on-ink: #a9abb1;
+	--color-line-on-paper: rgba(11, 12, 14, 0.2);
+	--color-line-on-ink: rgba(255, 255, 255, 0.16);
+	/* A field's stroke on ink: 3.4:1, enough for WCAG 1.4.11 where a hairline is not. */
+	--color-field-stroke-on-ink: rgba(255, 255, 255, 0.4);
+	--color-glass-tint: rgba(18, 19, 22, 0.8);
+	--color-glass-tint-on-light: rgba(14, 15, 18, 0.8);
+	/* Solid stand-ins for the day and night photographs until real, cleared
+	   photos are committed (ink tonal ramp in .impeccable/design.json) */
+	--color-photo-day: #64666c;
+	--color-photo-night: #1b1c20;
+
+	/* Font families: --font-anton and --font-bricolage are emitted by Astro's
+	   Fonts API (astro.config.mjs) with metric-matched fallbacks. */
+	--font-display: var(--font-anton);
+	--font-body: var(--font-bricolage);
+
+	/* Type scale */
+	--text-display-final: clamp(64px, 12vw, 200px);
+	--text-display: clamp(52px, 8vw, 120px);
+	--text-display-hero: clamp(40px, 7.4vw, 108px);
+	--text-headline: clamp(44px, 7.2vw, 92px);
+	--text-title: clamp(30px, 4.2vw, 58px);
+	--text-numeral: 40px;
+	--text-lead: clamp(18px, 1.6vw, 21px);
+	--text-body: 16px;
+	--text-button: 17px;
+	--text-field-label: 13px;
+	--text-label: 12px;
+
+	--leading-display: 0.9;
+	--leading-headline: 0.88;
+	--leading-title: 0.95;
+	--leading-body: 1.5;
+	--leading-label: 1.4;
+	--tracking-display: -0.005em;
+	--tracking-label: 0.12em;
+
+	--weight-regular: 400;
+	--weight-medium: 500;
+	--weight-semibold: 600;
+	--weight-heavy: 800;
+
+	/* Space */
+	--space-1: 4px;
+	--space-2: 8px;
+	--space-3: 12px;
+	--space-4: 16px;
+	--space-5: 24px;
+	--space-6: 32px;
+	--space-7: 48px;
+	--space-8: 64px;
+	--space-9: 96px;
+	--space-10: 128px;
+	--pad-phone: 20px;
+	--pad-desktop: 48px;
+
+	/* Radius */
+	--radius-none: 0px;
+	--radius-field: 2px;
+	--radius-control: 12px;
+	--radius-float: 18px;
+	--radius-circle: 50%;
+
+	/* Elevation: floating controls only, always with a solid fallback */
+	--shadow-liquid-glass: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+		0 10px 30px rgba(0, 0, 0, 0.28);
+	--color-glass-fallback: rgba(18, 19, 22, 0.94);
+	--color-glass-fallback-reduced: rgba(18, 19, 22, 0.96);
+	--shadow-switch-knob: 0 1px 3px rgba(0, 0, 0, 0.25);
+
+	/* Motion: every animation and transition is off under prefers-reduced-motion */
+	--ease-signature: cubic-bezier(0.16, 1, 0.3, 1);
+	--ease-snap: cubic-bezier(0.2, 1.4, 0.4, 1);
+	--ease-standard: cubic-bezier(0.2, 0.8, 0.2, 1);
+	--duration-press: 120ms;
+	--duration-field: 150ms;
+
+	/* Breakpoints (CSS cannot read custom properties in media queries; use these
+	   literals): phone 390px, desktop 900px */
+}

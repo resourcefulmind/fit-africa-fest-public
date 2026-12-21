@@ -1,0 +1,1077 @@
+---
+import Staff from "../../layouts/Staff.astro";
+
+export const prerender = false;
+
+const staff = Astro.locals.staff;
+if (!staff) return Astro.redirect("/signin", 303);
+---
+
+<Staff title="Door">
+	<link slot="head" rel="manifest" href="/door.webmanifest" />
+	<meta slot="head" name="theme-color" content="#0b0c0e" />
+
+	<div class="door" data-door>
+		<p class="signout-note" data-signout-note role="alert" hidden></p>
+		<header class="now">
+			<div class="now-top">
+				<h1 data-part>Door</h1>
+				<p class="here" aria-hidden="true">
+					<span class="here-n" data-here>0</span>
+					<span class="here-l">checked in here</span>
+				</p>
+			</div>
+			<!-- The strip below says the same at a glance; screen readers hear these sentences. -->
+			<p class="vh" data-status role="status">Getting the Door list…</p>
+			<p class="vh" data-count></p>
+			<dl class="strip" aria-hidden="true">
+				<div class="cell">
+					<dt>List</dt>
+					<dd class="cell-v" data-strip-list>…</dd>
+					<dd class="cell-sub" data-strip-at></dd>
+				</div>
+				<div class="cell" data-strip-signal data-state="wait">
+					<dt>Signal</dt>
+					<dd class="cell-v"><i class="mark"></i><span data-strip-signal-v>Checking</span></dd>
+				</div>
+				<div class="cell" data-strip-unsent data-state="clear">
+					<dt>To send</dt>
+					<dd class="cell-v" data-strip-unsent-v>0</dd>
+				</div>
+			</dl>
+			<p class="clock" data-clock role="alert" hidden></p>
+		</header>
+
+		<div class="viewfinder">
+			<video data-video muted playsinline aria-label="Camera"></video>
+			<button type="button" class="button start" data-start>Scan a QR code</button>
+		</div>
+		<p class="camera-error" data-camera-error role="alert" hidden></p>
+
+		<form class="typed" data-typed novalidate>
+			<label>
+				Or type the code under the QR
+				<input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go" placeholder="ABCD · EFGH" />
+			</label>
+			<button type="submit" class="button ghost">Check</button>
+		</form>
+
+		<div class="find" role="search">
+			<label>
+				Or find them by name, or the last 4 digits of their phone
+				<input type="search" data-find autocomplete="off" spellcheck="false" enterkeyhint="search" />
+			</label>
+			<ul class="found" data-found></ul>
+			<p class="found-none muted" data-found-none hidden>No one on this phone's list matches.</p>
+			<!-- What the search found, for screen readers: the list above swaps in silently. -->
+			<p class="vh" data-found-count aria-live="polite"></p>
+		</div>
+
+		<p class="install muted">
+			Add this page to your home screen, then open it from there once with signal. After that it works with none.
+		</p>
+	</div>
+
+	<div class="closed" data-closed hidden>
+		<h1>The Door has closed</h1>
+		<p class="muted">The Door list and this phone's Check-ins were deleted from it.</p>
+	</div>
+
+	<div class="result" data-result data-tone="stop" role="alertdialog" aria-modal="true" aria-labelledby="result-title" hidden>
+		<p class="result-title" id="result-title" data-title></p>
+		<p class="result-name" data-name></p>
+		<ul class="result-lines" data-lines></ul>
+		<div class="result-wait" aria-hidden="true"></div>
+		<button type="button" class="next" data-next>Next</button>
+	</div>
+
+	<noscript><p>The Door needs JavaScript. Turn it on in the browser's settings.</p></noscript>
+</Staff>
+
+<script>
+	import { DOOR_SESSION_END } from "../../lib/auth/session";
+	import { loadDecoder, startScanner, type Scanner } from "../../lib/door/camera";
+	import type { ClaimResult, KnownCheckIn } from "../../lib/door/checkins";
+	import {
+		clockWarning,
+		decide,
+		NOT_A_CODE,
+		PART_NAME,
+		partAt,
+		readCode,
+		searchEntries,
+		SEVERAL_MATCHES,
+		type CheckInRecord,
+		type DoorEntry,
+		type Verdict,
+	} from "../../lib/door/rules";
+	import {
+		allEntries,
+		checkedInAt,
+		checkIn,
+		checkInCount,
+		deviceId,
+		findEntries,
+		listInfo,
+		markSynced,
+		noteSeen,
+		putEntries,
+		replaceList,
+		unsynced,
+		wipe,
+	} from "../../lib/door/store";
+	import { spokenTime } from "../../lib/lagos-time";
+
+	// The whole list comes down this often while the page is open with signal;
+	// a code the phone does not have is asked about at once.
+	const LIST_EVERY_MS = 5 * 60_000;
+	const NETWORK_TIMEOUT_MS = 4000;
+	// With signal, a scan waits this long for the server before the phone decides alone.
+	const CLAIM_TIMEOUT_MS = 2000;
+	// After Next, the same QR is ignored this long, so the next person can step up.
+	const SAME_QR_PAUSE_MS = 4000;
+	// A check that answers faster than this shows no Checking screen, so it does not flash.
+	const CHECKING_AFTER_MS = 150;
+	// The most Check-ins one sync sends (`SYNC_BATCH` on the server).
+	const SYNC_BATCH = 200;
+
+	const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+	const door = $("[data-door]");
+	const partEl = $("[data-part]");
+	const statusEl = $("[data-status]");
+	const countEl = $("[data-count]");
+	const clockEl = $("[data-clock]");
+	const hereEl = $("[data-here]");
+	const stripList = $("[data-strip-list]");
+	const stripAt = $("[data-strip-at]");
+	const stripSignal = $("[data-strip-signal]");
+	const stripSignalV = $("[data-strip-signal-v]");
+	const stripUnsent = $("[data-strip-unsent]");
+	const stripUnsentV = $("[data-strip-unsent-v]");
+	const signOutNote = $("[data-signout-note]");
+	const video = $<HTMLVideoElement>("[data-video]");
+	const start = $<HTMLButtonElement>("[data-start]");
+	const cameraError = $("[data-camera-error]");
+	const typed = $<HTMLFormElement>("[data-typed]");
+	const find = $<HTMLInputElement>("[data-find]");
+	const found = $("[data-found]");
+	const foundNone = $("[data-found-none]");
+	const foundCount = $("[data-found-count]");
+	const result = $("[data-result]");
+	const next = $<HTMLButtonElement>("[data-next]");
+
+	let device = "";
+	let scanner: Scanner | null = null;
+	let listError = false;
+	let lastScan = { text: "", at: -Infinity };
+	// One check at a time: a second tap or scan while the server is asked would
+	// find the first Check-in and show the person as already checked in.
+	let busy = false;
+	// True once the page and its files are on the phone, so it opens with no signal.
+	let offlineReady = false;
+	// The list as search reads it, read again after each download.
+	let searchable: Promise<DoorEntry[]> | null = null;
+
+	/** A request to the Door API; null when this phone was signed out, which wipes it. */
+	async function api<T>(path: string, init: RequestInit = {}, timeout = NETWORK_TIMEOUT_MS): Promise<T | null> {
+		const response = await fetch(path, { ...init, signal: AbortSignal.timeout(timeout), cache: "no-store" });
+		// Signed out or removed from the staff list: the list leaves this phone.
+		if (response.status === 401 || response.status === 403) {
+			await wipe();
+			location.assign("/signin");
+			return null;
+		}
+		if (!response.ok) throw new Error(`HTTP ${response.status}`);
+		return response.json();
+	}
+
+	const post = <T,>(path: string, body: unknown, timeout?: number) =>
+		api<T>(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, timeout);
+
+	/** A read of the Door list, checking this phone's clock against the server's as it goes. */
+	async function getList<T extends { at: number }>(path: string): Promise<T | null> {
+		const sent = Date.now();
+		const body = await api<T>(path);
+		if (body) {
+			// The server read the list about halfway through the round trip.
+			const warning = clockWarning(body.at - (sent + Date.now()) / 2);
+			clockEl.textContent = warning ?? "";
+			clockEl.hidden = warning === null;
+		}
+		return body;
+	}
+
+	let syncing: Promise<void> | null = null;
+
+	/** Sends this phone's unsent Check-ins, once at a time. */
+	function sync(): Promise<void> {
+		syncing ??= (async () => {
+			try {
+				let pending = await unsynced();
+				while (pending.length > 0 && navigator.onLine) {
+					const batch: CheckInRecord[] = pending.slice(0, SYNC_BATCH).map(({ part, code, at }) => ({ part, code, at }));
+					if ((await post("/api/door/checkins", { device, checkIns: batch })) === null) return;
+					await markSynced(batch);
+					pending = pending.slice(SYNC_BATCH);
+				}
+			} catch {
+				// No signal after all: they go next time.
+			} finally {
+				syncing = null;
+			}
+		})();
+		return syncing.then(showStatus);
+	}
+
+	async function refreshList() {
+		try {
+			await sync();
+			const list = await getList<{ at: number; entries: DoorEntry[]; checkIns: KnownCheckIn[] }>("/api/door/guests");
+			if (list) await replaceList(list.entries, list.at, list.checkIns, device);
+			searchable = null;
+			listError = false;
+		} catch {
+			listError = true;
+		}
+		await showStatus();
+	}
+
+	async function showStatus() {
+		const part = partAt(Date.now());
+		partEl.textContent = PART_NAME[part];
+		const [info, waiting] = await Promise.all([listInfo(), unsynced()]);
+		const noSignal = listError || !navigator.onLine;
+		if (info === null) {
+			statusEl.textContent = navigator.onLine && !listError ? "Getting the Door list…" : "No Door list on this phone yet. Open this page once with signal.";
+		} else {
+			const people = `${info.size.toLocaleString("en-NG")} ${info.size === 1 ? "person" : "people"}`;
+			const signal = noSignal ? " No signal: working from this phone." : offlineReady ? " Ready for no signal." : "";
+			const unsent = waiting.length > 0 ? ` ${waiting.length} ${waiting.length === 1 ? "Check-in" : "Check-ins"} waiting to send.` : "";
+			statusEl.textContent = `Door list: ${people}, updated at ${spokenTime(info.at)}.${signal}${unsent}`;
+		}
+		const count = await checkInCount(part);
+		countEl.textContent = `${count.toLocaleString("en-NG")} checked in to ${PART_NAME[part]} on this phone.`;
+
+		// The strip: the same facts, one cell each.
+		hereEl.textContent = count.toLocaleString("en-NG");
+		stripList.textContent = info === null ? "None yet" : info.size.toLocaleString("en-NG");
+		stripAt.textContent = info === null ? (noSignal ? "Needs signal once" : "Downloading") : `${info.size === 1 ? "person" : "people"} · ${spokenTime(info.at)}`;
+		stripSignal.dataset.state = noSignal ? "none" : offlineReady ? "ready" : "wait";
+		stripSignalV.textContent = noSignal ? "No signal" : offlineReady ? "Ready offline" : "Online";
+		stripUnsent.dataset.state = waiting.length > 0 ? "waiting" : "clear";
+		stripUnsentV.textContent = waiting.length.toLocaleString("en-NG");
+	}
+
+	/** The entries for a code, asking the server once when this phone has none. */
+	async function entriesFor(code: string): Promise<DoorEntry[]> {
+		const local = await findEntries(code);
+		if (local.length > 0 || !navigator.onLine) return local;
+		try {
+			const found = await getList<{ at: number; entries: DoorEntry[] }>(`/api/door/guests?code=${code}`);
+			if (found && found.entries.length > 0) {
+				await putEntries(found.entries);
+				searchable = null;
+				return found.entries;
+			}
+		} catch {
+			// No signal after all: the phone's own list is the answer.
+		}
+		return local;
+	}
+
+	/** Asks the server for this Check-in; null when it does not answer in time, and the phone decides alone. */
+	async function claim(checkIn: CheckInRecord): Promise<ClaimResult | null> {
+		if (!navigator.onLine) return null;
+		try {
+			return await post<ClaimResult>("/api/door/claim", { device, checkIn }, CLAIM_TIMEOUT_MS);
+		} catch {
+			return null;
+		}
+	}
+
+	async function handle(text: string) {
+		if (busy) return;
+		busy = true;
+		const checking = setTimeout(showChecking, CHECKING_AFTER_MS);
+		try {
+			show(await verdictFor(text));
+		} finally {
+			clearTimeout(checking);
+			busy = false;
+		}
+		void showStatus();
+	}
+
+	async function verdictFor(text: string): Promise<Verdict> {
+		const code = readCode(text);
+		if (code === null) return NOT_A_CODE;
+		const entries = await entriesFor(code);
+		if (entries.length > 1) return SEVERAL_MATCHES;
+		const entry = entries[0];
+		const now = Date.now();
+		const part = partAt(now);
+		const verdict = decide(entry, part, entry ? await checkedInAt(part, entry.code) : null);
+		return verdict.admit ? admit(entry!, part, now) : verdict;
+	}
+
+	/** While the server is asked: the screen says so, and Next waits for the answer. */
+	/**
+	 * Makes everything outside the result screen inert while it shows, so
+	 * Tab cannot reach Sign out or the form under it (`aria-modal` alone does not).
+	 */
+	function holdFocus(on: boolean) {
+		let node: HTMLElement = result;
+		while (node.parentElement && node !== document.body) {
+			for (const sibling of node.parentElement.children) {
+				if (sibling !== node && sibling instanceof HTMLElement && !(sibling instanceof HTMLScriptElement)) sibling.inert = on;
+			}
+			node = node.parentElement;
+		}
+	}
+
+	function showChecking() {
+		result.dataset.tone = "wait";
+		$("[data-title]").textContent = "Checking";
+		$("[data-name]").hidden = true;
+		const line = document.createElement("li");
+		line.textContent = "Wait for the result before you scan again.";
+		$("[data-lines]").replaceChildren(line);
+		next.hidden = true;
+		result.hidden = false;
+		holdFocus(true);
+	}
+
+	/**
+	 * Admits `entry` once the server agrees, or on this phone's word when the
+	 * server does not answer: then the Check-in sends later.
+	 */
+	async function admit(entry: DoorEntry, part: CheckInRecord["part"], now: number): Promise<Verdict> {
+		const claimed = await claim({ part, code: entry.code, at: now });
+		if (claimed === null) {
+			const earlier = await checkIn(part, entry.code, now);
+			return decide(entry, part, earlier);
+		}
+		if (claimed.entry) await putEntries([claimed.entry]);
+		const fresh = claimed.entry ?? undefined;
+		if (claimed.mine && claimed.at === now) {
+			await checkIn(part, entry.code, now, { synced: true });
+			return decide(fresh, part, null);
+		}
+		if (claimed.at !== null) {
+			if (claimed.mine) await checkIn(part, entry.code, claimed.at, { synced: true });
+			else await noteSeen(part, entry.code, claimed.at);
+		}
+		return decide(fresh, part, claimed.at);
+	}
+
+	function show(verdict: Verdict) {
+		result.dataset.tone = verdict.tone;
+		$("[data-title]").textContent = verdict.title;
+		const name = $("[data-name]");
+		name.textContent = verdict.name ?? "";
+		name.hidden = verdict.name === null;
+		const lines = $("[data-lines]");
+		lines.replaceChildren(
+			...verdict.lines.map((line) => {
+				const li = document.createElement("li");
+				li.textContent = line;
+				return li;
+			}),
+		);
+		result.hidden = false;
+		holdFocus(true);
+		next.hidden = false;
+		next.focus();
+		navigator.vibrate?.(verdict.admit ? 120 : [80, 60, 80, 60, 80]);
+	}
+
+	function dismiss() {
+		if (busy) return;
+		lastScan.at = performance.now();
+		result.hidden = true;
+		holdFocus(false);
+		typed.reset();
+		find.value = "";
+		found.replaceChildren();
+		foundNone.hidden = true;
+		foundCount.textContent = "";
+		scanner?.resume();
+	}
+
+	const KIND_LABEL: Record<DoorEntry["kind"], string> = { guest: "Guest", plus_one: "Plus-One", sweat: "Free Workout Pass" };
+
+	const el = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text = "") => {
+		const node = document.createElement(tag);
+		node.className = className;
+		node.textContent = text;
+		return node;
+	};
+
+	// The tags read as one sentence to a screen reader: " · " between them, unseen.
+	const sep = () => el("span", "vh", " · ");
+
+	/** A boxed tag: `tone` picks its fill, `swatch` the Wristband colour beside a kind. */
+	function tag(text: string, tone: "plain" | "done" | "stop" = "plain", swatch?: DoorEntry["kind"]) {
+		const t = el("span", `tag tag-${tone}`);
+		if (swatch) t.appendChild(el("i", `sw sw-${swatch}`));
+		t.appendChild(document.createTextNode(text));
+		return t;
+	}
+
+	/** The last 4 digits, with a handset drawn beside them; a screen reader hears "phone ending 1234". */
+	function phoneTag(last4: string) {
+		const t = el("span", "tag tag-plain");
+		t.insertAdjacentHTML(
+			"beforeend",
+			'<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 3.5h3l1.5 4-2 1.5a10 10 0 0 0 5 5l1.5-2 4 1.5v3a2 2 0 0 1-2 2A15.5 15.5 0 0 1 5.5 5.5a2 2 0 0 1 2-2z"/></svg>',
+		);
+		t.appendChild(el("span", "vh", "phone ending "));
+		t.appendChild(document.createTextNode(last4));
+		return t;
+	}
+
+	/** Shows who the search finds, each a button that checks them in as a scan would. */
+	async function showFound() {
+		const query = find.value;
+		searchable ??= allEntries();
+		const matches = searchEntries(await searchable, query);
+		const part = partAt(Date.now());
+		const rows = await Promise.all(
+			matches.map(async (entry) => {
+				const at = await checkedInAt(part, entry.code);
+				const tags = [
+					tag(KIND_LABEL[entry.kind], "plain", entry.kind),
+					...(entry.minor ? [tag("Under 18")] : []),
+					...(entry.last4 ? [phoneTag(entry.last4)] : []),
+					...(entry.status === "cancelled"
+						? [tag("Cancelled", "stop")]
+						: entry.status === "upgraded"
+							? [tag("Upgraded")]
+							: at !== null
+								? [tag(`Checked in at ${spokenTime(at)}`, "done")]
+								: []),
+				];
+				const meta = el("span", "found-meta");
+				tags.forEach((t, i) => {
+					if (i > 0) meta.appendChild(sep());
+					meta.appendChild(t);
+				});
+				const main = el("span", "found-main");
+				main.appendChild(el("span", "found-name", entry.name));
+				main.appendChild(meta);
+				const button = el("button", "found-person");
+				button.type = "button";
+				button.appendChild(main);
+				const ready = entry.status === "ok" && at === null;
+				button.insertAdjacentHTML(
+					"beforeend",
+					// "Check in" stays in the button's name, so it can be said aloud to voice control; only the arrow is hidden.
+					`<span class="found-go${ready ? " is-ready" : ""}">${ready ? "Check in" : ""}<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5.5 6.5 6.5L9 18.5"/></svg></span>`,
+				);
+				button.addEventListener("click", () => {
+					scanner?.pause();
+					void handle(entry.code);
+				});
+				const li = el("li", "");
+				li.appendChild(button);
+				return li;
+			}),
+		);
+		if (query !== find.value) return;
+		found.replaceChildren(...rows);
+		// Say so only once there is enough typed to search on.
+		foundNone.hidden = rows.length > 0 || query.replace(/\s/g, "").length < 2;
+		foundCount.textContent =
+			rows.length > 0 ? `${rows.length} ${rows.length === 1 ? "match" : "matches"}` : foundNone.hidden ? "" : "No matches";
+	}
+
+	/** Keeps the screen on while the camera is running, where the phone allows it. */
+	async function keepAwake(): Promise<void> {
+		const nav = navigator as Navigator & { wakeLock?: { request(type: "screen"): Promise<unknown> } };
+		await nav.wakeLock?.request("screen").catch(() => null);
+	}
+
+	async function startCamera() {
+		cameraError.hidden = true;
+		try {
+			scanner = await startScanner(video, (text) => {
+				// The QR just checked is usually still in front of the camera after Next.
+				if (text === lastScan.text && performance.now() - lastScan.at < SAME_QR_PAUSE_MS) return scanner?.resume();
+				lastScan = { text, at: performance.now() };
+				void handle(text);
+			});
+			start.hidden = true;
+			await keepAwake();
+		} catch {
+			cameraError.textContent = "The camera did not start. Allow the camera for this site in the browser's settings, or type the code below.";
+			cameraError.hidden = false;
+		}
+	}
+
+	/** Puts the page and the files it loaded on the phone, for the first visit the service worker did not see. */
+	async function keepOnPhone() {
+		if (!("serviceWorker" in navigator)) return;
+		const registration = await navigator.serviceWorker.register("/door-sw.js", { scope: "/door" });
+		await navigator.serviceWorker.ready;
+		const files = performance.getEntriesByType("resource").map((e) => e.name);
+		const worker = registration.active ?? navigator.serviceWorker.controller;
+		if (!worker) return;
+		// The worker answers once it has stored every file.
+		await new Promise<void>((resolve) => {
+			const channel = new MessageChannel();
+			channel.port1.onmessage = () => resolve();
+			worker.postMessage({ cache: ["/door", ...files] }, [channel.port2]);
+		});
+		offlineReady = true;
+		await showStatus();
+	}
+
+	async function main() {
+		if (Date.now() >= DOOR_SESSION_END) {
+			await wipe();
+			door.hidden = true;
+			$("[data-closed]").hidden = false;
+			return;
+		}
+		device = await deviceId();
+		// Signing out takes the list and the Check-ins off this phone, once the
+		// server has every Check-in; with some still unsent, it waits for signal.
+		const signOut = document.querySelector<HTMLFormElement>('form[action="/signout"]');
+		signOut?.addEventListener("submit", async (event) => {
+			event.preventDefault();
+			await sync();
+			const left = (await unsynced()).length;
+			if (left > 0) {
+				signOutNote.textContent = `${left} ${left === 1 ? "Check-in" : "Check-ins"} not sent yet. Get signal, then sign out.`;
+				signOutNote.hidden = false;
+				return;
+			}
+			scanner?.stop();
+			await wipe();
+			signOut.submit();
+		});
+
+		start.addEventListener("click", () => void startCamera());
+		next.addEventListener("click", dismiss);
+		result.addEventListener("click", (event) => event.target === result && dismiss());
+		document.addEventListener("keydown", (event) => event.key === "Escape" && !result.hidden && dismiss());
+		typed.addEventListener("submit", (event) => {
+			event.preventDefault();
+			scanner?.pause();
+			void handle(String(new FormData(typed).get("code") ?? ""));
+		});
+		find.addEventListener("input", () => void showFound());
+		document.addEventListener("visibilitychange", async () => {
+			if (document.visibilityState !== "visible") return;
+			// The phone lets the screen lock go while the page is hidden.
+			if (scanner) await keepAwake();
+			void refreshList();
+		});
+		addEventListener("online", () => void refreshList());
+		addEventListener("offline", () => void showStatus());
+		setInterval(() => document.visibilityState === "visible" && navigator.onLine && void refreshList(), LIST_EVERY_MS);
+		// The half of the day turns at 11:00 and 05:00 on the phone's clock.
+		setInterval(() => void showStatus(), 30_000);
+
+		await showStatus();
+		await Promise.all([refreshList(), loadDecoder().catch(() => null)]);
+		await keepOnPhone().catch(() => {});
+	}
+
+	void main();
+</script>
+
+<style>
+	.door {
+		display: grid;
+		gap: var(--space-5);
+	}
+
+	/* Read by screen readers, not shown: the strip says it visually. */
+	.vh,
+	.door :global(.vh) {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		margin: -1px;
+		padding: 0;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+		border: 0;
+	}
+
+	.now {
+		display: grid;
+		gap: var(--space-4);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.now p {
+		margin: 0;
+	}
+
+	/* The half of the day, and this phone's count beside it. */
+	.now-top {
+		display: flex;
+		align-items: end;
+		justify-content: space-between;
+		gap: var(--space-4);
+	}
+
+	.now-top h1 {
+		margin: 0;
+	}
+
+	.here {
+		display: grid;
+		justify-items: end;
+		text-align: right;
+	}
+
+	.here-n {
+		font-family: var(--font-display);
+		font-size: var(--text-numeral);
+		line-height: 1;
+	}
+
+	.here-l {
+		color: var(--color-muted-on-ink);
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: var(--tracking-label);
+		line-height: var(--leading-label);
+		text-transform: uppercase;
+	}
+
+	/* The status strip: three boxed cells, like the facts on the band. */
+	.strip {
+		display: grid;
+		grid-template-columns: 1fr 1.45fr 0.8fr;
+		margin: 0;
+		border: 1.5px solid var(--color-line-on-ink);
+	}
+
+	.cell {
+		display: grid;
+		align-content: start;
+		gap: 2px;
+		min-width: 0;
+		padding: var(--space-3);
+	}
+
+	.cell + .cell {
+		border-left: 1.5px solid var(--color-line-on-ink);
+	}
+
+	.cell dt {
+		color: var(--color-muted-on-ink);
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: var(--tracking-label);
+		line-height: var(--leading-label);
+		text-transform: uppercase;
+	}
+
+	.cell dd {
+		margin: 0;
+	}
+
+	.cell-v {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		font-size: 17px;
+		font-weight: var(--weight-heavy);
+		line-height: 1.25;
+		overflow-wrap: anywhere;
+	}
+
+	.cell-sub {
+		color: var(--color-muted-on-ink);
+		font-size: 13px;
+	}
+
+	.mark {
+		flex: none;
+		width: 10px;
+		height: 10px;
+		background: var(--color-muted-on-ink);
+	}
+
+	[data-state="ready"] .mark {
+		background: var(--color-neon);
+	}
+
+	[data-state="none"] .mark {
+		background: var(--color-stop);
+	}
+
+	/* Check-ins still to send: the cell turns over, white, until they go. */
+	.cell[data-state="waiting"] {
+		background: var(--color-card);
+		color: var(--color-ink);
+	}
+
+	.cell[data-state="waiting"] dt {
+		color: var(--color-ink);
+	}
+
+	.viewfinder {
+		position: relative;
+		display: grid;
+		place-items: center;
+		aspect-ratio: 1;
+		max-height: 60vh;
+		overflow: hidden;
+		border: 1px solid var(--color-line-on-ink);
+		background: #000;
+	}
+
+	.viewfinder video {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+	}
+
+	/* Where to hold the QR. */
+	.viewfinder::after {
+		content: "";
+		position: absolute;
+		inset: 18%;
+		border: 2px solid rgba(255, 255, 255, 0.7);
+		border-radius: var(--radius-control);
+		pointer-events: none;
+	}
+
+	.start {
+		position: relative;
+		z-index: 1;
+		justify-self: center;
+	}
+
+	.camera-error {
+		margin: 0;
+		font-weight: var(--weight-semibold);
+	}
+
+	.now .clock {
+		margin-top: var(--space-3);
+		padding: var(--space-3);
+		background: var(--color-stop);
+		color: #fff;
+		font-weight: var(--weight-semibold);
+	}
+
+	.typed {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: end;
+		gap: var(--space-3);
+	}
+
+	.typed input {
+		font-size: 18px;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+	}
+
+	.find {
+		display: grid;
+		gap: var(--space-3);
+	}
+
+	.find input {
+		font-size: 18px;
+	}
+
+	.found {
+		display: grid;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		border-top: 1.5px solid var(--color-line-on-ink);
+	}
+
+	.found:empty {
+		display: none;
+	}
+
+	/* The results are drawn by the script, so their styles reach past Astro's scoping. */
+	.found :global(.found-person) {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+		width: 100%;
+		min-height: 64px;
+		padding: var(--space-3) 0;
+		border: 0;
+		border-bottom: 1px solid var(--color-line-on-ink);
+		border-radius: 0;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+	}
+
+	.found :global(.found-person:active) {
+		background: rgba(255, 255, 255, 0.06);
+	}
+
+	.found :global(.found-person:focus-visible) {
+		outline: 3px solid var(--color-neon);
+		outline-offset: -3px;
+	}
+
+	.found :global(.found-main) {
+		display: grid;
+		flex: 1;
+		gap: var(--space-2);
+		min-width: 0;
+	}
+
+	.found :global(.found-name) {
+		font-size: 19px;
+		font-weight: var(--weight-heavy);
+		line-height: 1.2;
+		overflow-wrap: anywhere;
+	}
+
+	.found :global(.found-meta) {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+
+	/* Boxed tags, square like the band's: plain, done (white) or stop (red). */
+	.found :global(.tag) {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		min-height: 26px;
+		padding: 2px 8px;
+		border: 1.5px solid var(--color-line-on-ink);
+		font-size: 12px;
+		font-weight: var(--weight-semibold);
+		letter-spacing: 0.06em;
+		line-height: 1.2;
+		text-transform: uppercase;
+		white-space: nowrap;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.found :global(.tag-done) {
+		border-color: var(--color-card);
+		background: var(--color-card);
+		color: var(--color-ink);
+	}
+
+	.found :global(.tag-stop) {
+		border-color: var(--color-stop);
+		background: var(--color-stop);
+		color: #fff;
+	}
+
+	.found :global(.sw) {
+		display: block;
+		width: 14px;
+		height: 8px;
+	}
+
+	.found :global(.sw-guest) {
+		background: var(--color-neon);
+	}
+
+	.found :global(.sw-plus_one) {
+		background: var(--color-electric-blue);
+		outline: 1px solid var(--color-card);
+		outline-offset: -1px;
+	}
+
+	.found :global(.sw-sweat) {
+		background: var(--color-card);
+	}
+
+	.found :global(.ico) {
+		width: 14px;
+		height: 14px;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.75;
+		stroke-linejoin: round;
+		stroke-linecap: round;
+	}
+
+	.found :global(.found-go) {
+		display: inline-flex;
+		flex: none;
+		align-items: center;
+		gap: 2px;
+		color: var(--color-muted-on-ink);
+		font-size: 15px;
+		font-weight: var(--weight-heavy);
+	}
+
+	.found :global(.found-go.is-ready) {
+		color: var(--color-neon);
+	}
+
+	.found :global(.found-go .ico) {
+		width: 20px;
+		height: 20px;
+	}
+
+	.found-none {
+		margin: 0;
+	}
+
+	.signout-note {
+		margin: 0;
+		padding: var(--space-3);
+		background: var(--color-stop);
+		color: #fff;
+		font-weight: var(--weight-semibold);
+	}
+
+	.install {
+		margin: 0;
+		font-size: var(--text-field-label);
+	}
+
+	.closed h1 {
+		margin-bottom: var(--space-3);
+	}
+
+	/* The result fills the screen in the colour of the band to hand over, or red. */
+	.result {
+		position: fixed;
+		inset: 0;
+		z-index: 50;
+		display: flex;
+		flex-direction: column;
+		justify-content: center;
+		gap: var(--space-4);
+		padding: var(--space-6) var(--pad-phone) calc(var(--space-6) + env(safe-area-inset-bottom));
+		background: var(--color-stop);
+		color: var(--color-card);
+	}
+
+	.result[hidden] {
+		display: none;
+	}
+
+	.result[data-tone="workout"] {
+		background: var(--color-card);
+		color: var(--color-ink);
+	}
+
+	.result[data-tone="guest"] {
+		background: var(--color-neon);
+		color: var(--color-ink);
+	}
+
+	.result[data-tone="plus_one"] {
+		background: var(--color-electric-blue);
+	}
+
+	.result[data-tone="note"] {
+		background: var(--color-ink);
+		box-shadow: inset 0 0 0 8px var(--color-neon);
+	}
+
+	.result[data-tone="wait"] {
+		background: var(--color-ink);
+		box-shadow: inset 0 0 0 8px var(--color-line-on-ink);
+	}
+
+	.result-wait {
+		display: none;
+		height: 6px;
+		background: var(--color-line-on-ink);
+	}
+
+	/* Fills over the 2 seconds the phone waits for the server. */
+	.result[data-tone="wait"] .result-wait {
+		display: block;
+		background: linear-gradient(var(--color-card), var(--color-card)) no-repeat left / 0 100% var(--color-line-on-ink);
+		animation: wait-fill 2s linear forwards;
+	}
+
+	@keyframes wait-fill {
+		to {
+			background-size: 100% 100%;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.result[data-tone="wait"] .result-wait {
+			animation: none;
+		}
+	}
+
+	.result-title {
+		margin: 0;
+		font-family: var(--font-display);
+		font-size: var(--text-headline);
+		line-height: var(--leading-headline);
+		text-transform: uppercase;
+		overflow-wrap: anywhere;
+	}
+
+	.result-name {
+		margin: 0;
+		font-size: clamp(26px, 7vw, 40px);
+		font-weight: var(--weight-heavy);
+		line-height: 1.1;
+		overflow-wrap: anywhere;
+	}
+
+	.result-lines {
+		display: grid;
+		gap: var(--space-2);
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		font-size: 20px;
+		font-weight: var(--weight-semibold);
+	}
+
+	.next {
+		min-height: 64px;
+		margin-top: var(--space-5);
+		border: 0;
+		border-radius: var(--radius-control);
+		background: var(--color-ink);
+		color: var(--color-card);
+		font-size: var(--text-button);
+		font-weight: var(--weight-heavy);
+	}
+
+	.result[data-tone="note"] .next {
+		background: var(--color-card);
+		color: var(--color-ink);
+	}
+
+	/* The ring sits on the result's own colour, so it takes that tone's text colour, not the button's. */
+	.result {
+		--next-ring: var(--color-card);
+	}
+
+	.result[data-tone="workout"],
+	.result[data-tone="guest"] {
+		--next-ring: var(--color-ink);
+	}
+
+	.next:focus-visible {
+		outline: 3px solid var(--next-ring);
+		outline-offset: 3px;
+	}
+
+	@media (min-width: 900px) {
+		.result {
+			padding-inline: var(--pad-desktop);
+		}
+	}
+</style>

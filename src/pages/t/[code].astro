@@ -1,0 +1,704 @@
+---
+import { env } from "cloudflare:workers";
+import Base from "../../layouts/Base.astro";
+import AddToCalendar from "../../components/site/AddToCalendar.astro";
+import Logo from "../../components/site/Logo.astro";
+import SendOnWhatsApp from "../../components/site/SendOnWhatsApp.astro";
+import { linkOrigin } from "../../lib/auth/link-origin";
+import { calendarEvent, programmeSpan } from "../../lib/calendar";
+import { THE_SWEAT } from "../../lib/event";
+import { spokenDayTime, spokenTime } from "../../lib/lagos-time";
+import { naira } from "../../lib/money";
+import { checkoutAvailability } from "../../lib/online/checkout";
+import { paystackFrom } from "../../lib/online/paystack";
+import { getSettings } from "../../lib/settings";
+import { sweatPassByCode } from "../../lib/sweat/passes";
+import { setPlusOneMailingList } from "../../lib/sales/plus-one";
+import { isCancelledTicket, ticketByCode, type TicketKind } from "../../lib/sales/tickets";
+import { shareMessage, ticketUrl, whatsappShareLink } from "../../lib/sales/whatsapp";
+import { CONTACT_EMAIL, VENUE } from "../../lib/site";
+
+export const prerender = false;
+
+// The link is the Ticket: anyone holding it may see the page, so it is never
+// cached (a name change shows at once), never indexed and never sends a referrer.
+const PRIVATE_HEADERS = {
+	"Cache-Control": "no-store",
+	"Referrer-Policy": "no-referrer",
+	"X-Robots-Tag": "noindex, nofollow",
+};
+
+const notFound = () =>
+	new Response(
+		`We could not find that ticket. Check the link you were sent. If it still does not open, email ${CONTACT_EMAIL} or ask the Rep who sold it.`,
+		{
+			status: 404,
+			headers: { ...PRIVATE_HEADERS, "Content-Type": "text/plain; charset=utf-8" },
+		},
+	);
+
+// An Admin cancelled the Registration for a refund: say so, rather than "not found",
+// to whoever holds the link (often a Plus-One who was not told).
+const cancelled = () =>
+	new Response(
+		`This ticket was cancelled, so it will not get you in. If you think that is a mistake, email ${CONTACT_EMAIL} or ask the Rep who sold it.`,
+		{
+			status: 410,
+			headers: { ...PRIVATE_HEADERS, "Content-Type": "text/plain; charset=utf-8" },
+		},
+	);
+const missing = async (code: string) => ((await isCancelledTicket(env.DB, code)) ? cancelled() : notFound());
+
+// The holder's own Mailing List answer, on a Plus-One's Ticket or a Squad
+// member's other than the Squad Lead's. Astro's checkOrigin refuses a form
+// post from another site with 403 before this runs, so only this page can send it.
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	const answer = form.get("mailingList");
+	if (answer !== "join" && answer !== "leave") {
+		return new Response("That button did not work. Go back to your ticket and try again.", {
+			status: 400,
+			headers: { ...PRIVATE_HEADERS, "Content-Type": "text/plain; charset=utf-8" },
+		});
+	}
+	const result = await setPlusOneMailingList(env.DB, Astro.params.code ?? "", answer === "join", Date.now());
+	if (result === "not-found") return missing(Astro.params.code ?? "");
+	return new Response(null, { status: 303, headers: { ...PRIVATE_HEADERS, Location: Astro.url.pathname } });
+}
+
+const [ticket, span] = await Promise.all([ticketByCode(env.DB, Astro.params.code ?? ""), programmeSpan(env.DB)]);
+// Not a Ticket: perhaps a Sweat Pass, free entry to The Sweat (#43), which shares the /t/<code> address.
+const pass = ticket === null ? await sweatPassByCode(env.DB, Astro.params.code ?? "") : null;
+if (ticket === null && pass === null) return missing(Astro.params.code ?? "");
+for (const [name, value] of Object.entries(PRIVATE_HEADERS)) Astro.response.headers.set(name, value);
+const holder = (ticket ?? pass)!;
+
+const KIND: Record<TicketKind, string> = { guest: "Guest", plus_one: "Plus-One" };
+// The Wristband the gate hands this person (DESIGN.md: neon for Guests, electric blue for Plus-Ones).
+const WRISTBAND: Record<TicketKind, string> = { guest: "Neon wristband", plus_one: "Blue wristband" };
+const origin = linkOrigin(env.SITE_URL, Astro.url);
+const url = ticketUrl(origin, holder.code);
+// No phone in the link: WhatsApp asks whom to send it to (the holder picks
+// "Message yourself" to save it), and a forwarded page never carries their number.
+const share = whatsappShareLink(null, shareMessage(url, pass ? "sweat-pass" : "ticket"));
+// A Sweat Pass's calendar entry is The Sweat alone.
+const calendar = calendarEvent(pass ? { first: THE_SWEAT.accreditationAt, last: THE_SWEAT.endsAt } : span, origin, url);
+const shortCode = `${holder.code.slice(0, 4)} · ${holder.code.slice(4, 8)}`;
+
+// The invitation to The Rave, on an adult's Sweat Pass: open, not yet open, or gone (Sold Out).
+const settings = pass && !pass.forMinor ? await getSettings(env.DB) : null;
+const rave =
+	pass && !pass.forMinor && settings
+		? await checkoutAvailability(
+				env.DB,
+				{ paystack: paystackFrom(env) !== null, botCheck: Boolean(env.TURNSTILE_SITE_KEY) && Boolean(env.TURNSTILE_SECRET_KEY) },
+				Date.now(),
+			)
+		: null;
+const raveShown = rave !== null && (rave.open || rave.reason === "not-open-yet");
+// Upgraded (#44): the holder's Ticket replaces the pass, so no QR code is shown for it.
+const upgradedTo = pass?.status === "upgraded" ? pass.ticketCode : null;
+---
+
+<Base
+	title={pass ? "Your Free Workout Pass · Fit Africa Fest" : "Your ticket · Fit Africa Fest"}
+	description={pass ? "Your Fit Africa Fest Free Workout Pass for the Morning Workout on Saturday 5 December 2026." : "Your Fit Africa Fest ticket for Saturday 5 December 2026."}
+	personal
+>
+	<header class="top">
+		<span class="wordmark"><Logo kind="icon" class="wm-icon" />Fit Africa Fest</span>
+		<span class="meta"><b>FAF-03</b><span class="meta-date"> · Sat 05.12.26</span></span>
+	</header>
+	<main class="wrap">
+		{
+			upgradedTo ? (
+				<section class="upgraded" data-upgraded>
+					<h1>Upgraded. You're in for the whole day.</h1>
+					<p class="lede">Your ticket for the whole day replaces this pass.</p>
+					<a class="primary-link" href={`/t/${upgradedTo}`}>
+						Open my ticket
+					</a>
+				</section>
+			) : pass ? (
+				<>
+					<h1>You're in for the Morning Workout.</h1>
+					<p class="lede">
+						Show this at the gate on Saturday 5 December. Accreditation opens at {spokenTime(THE_SWEAT.accreditationAt)}.
+					</p>
+				</>
+			) : (
+				<>
+					<h1>Your wristband is waiting at the gate</h1>
+					<p class="lede">Show this at {VENUE.shortName} on Saturday 5 December. It lets one person in, once.</p>
+				</>
+			)
+		}
+
+		{!upgradedTo && (
+		<>
+		<article class="ticket" data-kind={ticket?.kind ?? "sweat"}>
+			<div class="main">
+				<span class="cat" aria-hidden="true">FAF-03</span>
+				<p class="kind">{ticket ? KIND[ticket.kind] : "Free Workout Pass"}</p>
+				<p class="who">{holder.name}</p>
+				<p class="band-colour">{ticket ? WRISTBAND[ticket.kind] : "Morning Workout only"}</p>
+			</div>
+			<div class="perf" aria-hidden="true"></div>
+			<div class="code">
+				<div class="qr" role="img" aria-label={pass ? "QR code for this Free Workout Pass" : "QR code for this ticket"} data-qr={url}></div>
+				<noscript><p class="noscript">Your QR code needs JavaScript to show. At the gate, give your name or the code below instead.</p></noscript>
+				<small>{shortCode}</small>
+			</div>
+			<dl class="facts">
+				<div>
+					<dt>Date</dt>
+					<dd>Sat 5 Dec 2026</dd>
+				</div>
+				{
+					pass && (
+						<div>
+							<dt>Time</dt>
+							<dd>
+								{spokenTime(THE_SWEAT.accreditationAt)} to {spokenTime(THE_SWEAT.endsAt)}
+							</dd>
+						</div>
+					)
+				}
+				<div>
+					<dt>Venue</dt>
+					<dd>
+						{VENUE.shortName}, {VENUE.area}
+					</dd>
+				</div>
+				{
+					ticket?.squad && (
+						<div data-testid="squad">
+							<dt>Squad</dt>
+							<dd>{ticket.squad}</dd>
+						</div>
+					)
+				}
+				{
+					ticket?.paidWithCode && (
+						<div data-testid="paid-with-code">
+							<dt>Paid</dt>
+							<dd>
+								{naira(ticket.paidWithCode.kobo)} with code {ticket.paidWithCode.code}
+							</dd>
+						</div>
+					)
+				}
+				{
+					ticket?.room && (
+						<div data-testid="accommodation">
+							<dt>Accommodation</dt>
+							<dd>A Deluxe Suite at {VENUE.shortName}, night of Sat 5 Dec</dd>
+						</div>
+					)
+				}
+			</dl>
+		</article>
+
+		{
+			raveShown && settings && (
+				<section class="rave" aria-labelledby="rave-heading" data-rave>
+					<h2 id="rave-heading">You work out by day. Now rave by night.</h2>
+					<p>The after party starts at 8pm. {naira(settings.priceKobo)} gets you and a Plus-One in.</p>
+					{rave.open ? (
+						<a class="rave-go" href={`/register?pass=${holder.code}#rave`}>
+							I'm in for the rave
+						</a>
+					) : (
+						<p class="rave-soon">Opens {spokenDayTime(settings.salesOpenAt)}</p>
+					)}
+				</section>
+			)
+		}
+
+		<div class="actions">
+			<SendOnWhatsApp href={share}>Save or send to WhatsApp</SendOnWhatsApp>
+			<AddToCalendar event={calendar} icsHref={`${Astro.url.pathname}.ics`} />
+		</div>
+
+		<div class="gate">
+			<p><b>Turn your brightness up</b> so the code scans first time.</p>
+			<p><b>No signal?</b> A screenshot of this page works just as well.</p>
+			<p><b>Lost your phone?</b> Give your name or the last 4 digits of your number at the gate.</p>
+		</div>
+		</>
+		)}
+
+		{
+			ticket && ticket.mailingList !== null && (
+				<section class="mailing" aria-labelledby="mailing-heading">
+					<h2 id="mailing-heading">Hear about next year</h2>
+					{ticket.mailingList ? (
+						<>
+							<p role="status">
+								You are on the Mailing List, so we will tell you about future editions of Fit Africa Fest.
+							</p>
+							<form method="post">
+								<button type="submit" name="mailingList" value="leave" class="quiet">
+									Leave the Mailing List
+								</button>
+							</form>
+						</>
+					) : (
+						<>
+							<p role="status">
+								You are not on the Mailing List. Join to hear about future editions of Fit Africa Fest. Only you can
+								choose this, and you can leave at any time here.
+							</p>
+							<form method="post">
+								<button type="submit" name="mailingList" value="join" class="primary">
+									Join the Mailing List
+								</button>
+							</form>
+						</>
+					)}
+				</section>
+			)
+		}
+	</main>
+</Base>
+
+<script>
+	// Drawn here, not on the server, to keep request CPU low on the free plan.
+	import { renderSVG } from "uqr";
+
+	for (const el of document.querySelectorAll<HTMLElement>("[data-qr]")) {
+		el.innerHTML = renderSVG(el.dataset.qr!, { ecc: "M", border: 4 });
+	}
+</script>
+
+<style>
+	.top {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+		height: 60px;
+		padding: 0 var(--pad-phone);
+		border-bottom: 1px solid var(--color-line-on-ink);
+	}
+
+	.wordmark {
+		font-family: var(--font-display);
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		font-size: 20px;
+		letter-spacing: 0.02em;
+		text-transform: uppercase;
+	}
+
+	.wordmark :global(.wm-icon) {
+		height: 26px;
+	}
+
+	.meta {
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+		color: var(--color-muted-on-ink);
+	}
+
+	.meta b {
+		color: var(--color-neon);
+		font-weight: var(--weight-semibold);
+	}
+
+	.wrap {
+		max-width: 1080px;
+		margin: 0 auto;
+		padding: var(--space-7) var(--pad-phone) var(--space-8);
+	}
+
+	/* Wide enough to set in two or three lines, so the QR is on the first screen at the gate. */
+	h1 {
+		margin: 0;
+		max-width: 18ch;
+		text-wrap: balance;
+		font-family: var(--font-display);
+		font-weight: var(--weight-regular);
+		font-size: var(--text-headline);
+		/* A touch more than the headline leading: "(Morning Aerobics)" brackets would otherwise touch the line above. */
+		line-height: 0.94;
+		text-transform: uppercase;
+	}
+
+	.lede {
+		margin: var(--space-4) 0 0;
+		max-width: 44ch;
+		font-size: var(--text-lead);
+		color: var(--color-muted-on-ink);
+	}
+
+	/* The Ticket: solid and flat, neon with ink for the Guest, blue with white for a Plus-One. */
+	.ticket {
+		--ticket-fill: var(--color-neon);
+		--ticket-text: var(--color-ink);
+		display: grid;
+		margin-top: var(--space-6);
+		background: var(--ticket-fill);
+		color: var(--ticket-text);
+	}
+
+	.ticket[data-kind="plus_one"] {
+		--ticket-fill: var(--color-electric-blue);
+		--ticket-text: var(--color-card);
+	}
+
+	.upgraded .primary-link {
+		display: inline-flex;
+		align-items: center;
+		margin-top: var(--space-6);
+		min-height: 56px;
+		padding: 0 var(--space-6);
+		background: var(--color-neon);
+		color: var(--color-ink);
+		font-weight: var(--weight-heavy);
+		font-size: var(--text-button);
+		text-decoration: none;
+	}
+
+	/* A Sweat Pass: white with ink, so it never reads as a Ticket at the gate. */
+	.ticket[data-kind="sweat"] {
+		--ticket-fill: var(--color-card);
+		--ticket-text: var(--color-ink);
+	}
+
+	/* The invitation to The Rave on an adult's Sweat Pass. */
+	.rave {
+		margin-top: var(--space-6);
+		padding: var(--space-5);
+		border: 2px solid var(--color-neon);
+	}
+
+	.rave h2 {
+		margin: 0;
+		font-family: var(--font-display);
+		font-weight: var(--weight-regular);
+		font-size: clamp(30px, 4.2vw, 44px);
+		line-height: 0.95;
+		text-transform: uppercase;
+		color: var(--color-neon);
+	}
+
+	.rave p {
+		margin: var(--space-3) 0 0;
+		font-size: 17px;
+	}
+
+	.rave-go {
+		display: inline-flex;
+		align-items: center;
+		margin-top: var(--space-4);
+		min-height: 52px;
+		padding: 0 var(--space-5);
+		background: var(--color-neon);
+		color: var(--color-ink);
+		font-weight: var(--weight-heavy);
+		font-size: 17px;
+		text-decoration: none;
+	}
+
+	.rave .rave-soon {
+		font-weight: var(--weight-semibold);
+		color: var(--color-muted-on-ink);
+	}
+
+	.main {
+		position: relative;
+		padding: var(--space-5);
+	}
+
+	/* The catalogue mark rides at the top of the Ticket on desktop (DESIGN.md: Ticket). */
+	.cat {
+		display: none;
+	}
+
+	.kind {
+		margin: 0;
+		font-family: var(--font-display);
+		font-size: 64px;
+		/* 0.94 as on the h1: "Free Workout Pass" wraps to three lines, and at 0.85 Anton's caps touch. */
+		line-height: 0.94;
+		text-transform: uppercase;
+	}
+
+	.who {
+		margin: var(--space-4) 0 0;
+		font-size: 24px;
+		font-weight: var(--weight-heavy);
+		line-height: 1.15;
+		overflow-wrap: anywhere;
+	}
+
+	/* The wristband caption: label type at 90% of the Ticket's text colour, which holds AA on neon and on blue. */
+	.band-colour {
+		margin: 6px 0 0;
+		font-size: 12px;
+		font-weight: var(--weight-semibold);
+		letter-spacing: 0.12em;
+		line-height: 1.4;
+		text-transform: uppercase;
+		opacity: 0.9;
+	}
+
+	.perf {
+		position: relative;
+		height: 24px;
+	}
+
+	.perf::before {
+		content: "";
+		position: absolute;
+		left: 20px;
+		right: 20px;
+		top: 11px;
+		border-top: 2px dashed currentColor;
+		opacity: 0.35;
+	}
+
+	.perf::after {
+		content: "";
+		position: absolute;
+		inset: 0;
+		background:
+			radial-gradient(circle at 0 50%, var(--color-ink) 11px, transparent 12px),
+			radial-gradient(circle at 100% 50%, var(--color-ink) 11px, transparent 12px);
+	}
+
+	.code {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: var(--space-3);
+		padding: var(--space-5);
+	}
+
+	.qr {
+		width: 240px;
+		max-width: 100%;
+		aspect-ratio: 1;
+		background: var(--color-card);
+	}
+
+	.qr :global(svg) {
+		display: block;
+		width: 100%;
+		height: auto;
+	}
+
+	.noscript {
+		margin: 0;
+		font-weight: var(--weight-semibold);
+	}
+
+	.code small,
+	.facts dt {
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+		opacity: 0.9;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.facts {
+		display: grid;
+		grid-template-columns: auto auto;
+		justify-content: start;
+		gap: var(--space-3) var(--space-6);
+		margin: 0;
+		padding: 0 var(--space-5) var(--space-6);
+		font-size: 14px;
+		line-height: 1.4;
+	}
+
+	.facts dd {
+		margin: 0;
+		font-size: 15px;
+		font-weight: var(--weight-heavy);
+	}
+
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-3);
+		margin-top: var(--space-6);
+	}
+
+	.gate {
+		display: grid;
+		gap: var(--space-4);
+		max-width: 640px;
+		margin-top: var(--space-7);
+	}
+
+	.gate p {
+		margin: 0;
+		color: var(--color-muted-on-ink);
+	}
+
+	.gate b {
+		color: var(--color-card);
+		font-weight: var(--weight-semibold);
+	}
+
+	.mailing {
+		display: grid;
+		gap: var(--space-4);
+		max-width: 640px;
+		margin-top: var(--space-7);
+		padding-top: var(--space-6);
+		border-top: 1px solid var(--color-line-on-ink);
+	}
+
+	.mailing h2 {
+		margin: 0;
+		font-size: var(--text-lead);
+		font-weight: var(--weight-heavy);
+	}
+
+	.mailing p {
+		margin: 0;
+		max-width: 60ch;
+		color: var(--color-muted-on-ink);
+	}
+
+	.mailing form {
+		margin: 0;
+	}
+
+	.mailing button {
+		min-height: 44px;
+		padding: var(--space-3) var(--space-5);
+		border-radius: var(--radius-control);
+		font: inherit;
+		font-size: var(--text-button);
+		font-weight: var(--weight-heavy);
+		cursor: pointer;
+	}
+
+	.mailing .primary {
+		border: 0;
+		background: var(--color-neon);
+		color: var(--color-ink);
+	}
+
+	.mailing .quiet {
+		border: 1px solid var(--color-line-on-ink);
+		background: transparent;
+		color: var(--color-card);
+	}
+
+	/* Desktop: wristband proportions, the perforation running down the Ticket. */
+	@media (min-width: 900px) {
+		.cat {
+			display: block;
+			position: absolute;
+			top: var(--space-5);
+			right: var(--space-5);
+			font-family: var(--font-display);
+			font-size: 32px;
+			line-height: 1;
+			writing-mode: vertical-rl;
+		}
+
+		/* Line the header up with the 1080px content column. */
+		.top {
+			padding: 0 max(var(--pad-desktop), calc((100% - 1080px) / 2 + var(--pad-desktop)));
+		}
+
+		.wrap {
+			padding-inline: var(--pad-desktop);
+		}
+
+		.ticket {
+			grid-template-columns: 1fr 24px 300px;
+			grid-template-areas: "main perf code" "facts perf code";
+			min-height: 300px;
+		}
+
+		.main {
+			grid-area: main;
+			padding: var(--space-6);
+		}
+
+		.perf {
+			grid-area: perf;
+			width: 24px;
+			height: auto;
+		}
+
+		.perf::before {
+			left: 11px;
+			right: auto;
+			top: 20px;
+			bottom: 20px;
+			border-top: 0;
+			border-left: 2px dashed currentColor;
+		}
+
+		.perf::after {
+			background:
+				radial-gradient(circle at 50% 0, var(--color-ink) 11px, transparent 12px),
+				radial-gradient(circle at 50% 100%, var(--color-ink) 11px, transparent 12px);
+		}
+
+		.code {
+			grid-area: code;
+			justify-content: center;
+		}
+
+		.facts {
+			grid-area: facts;
+			padding: 0 var(--space-6) var(--space-6);
+		}
+	}
+
+	/* The lockup stays on one line and steps down a size on the narrowest
+	   phones; the edition and date may wrap when text is enlarged. */
+	.wordmark,
+	.meta b {
+		white-space: nowrap;
+	}
+
+	.meta {
+		min-width: 0;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		text-align: right;
+	}
+
+	@media (max-width: 380px) {
+		.wordmark {
+			font-size: 17px;
+		}
+
+		.wordmark :global(.wm-icon) {
+			height: 22px;
+		}
+	}
+
+	@media (max-width: 340px) {
+		.wordmark {
+			font-size: 16px;
+		}
+
+		.wordmark :global(.wm-icon) {
+			height: 21px;
+		}
+
+	}
+
+	/* The Ticket below carries the date, so the narrowest header drops it. */
+	@media (max-width: 330px) {
+		.meta-date {
+			display: none;
+		}
+	}
+</style>

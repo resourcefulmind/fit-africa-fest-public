@@ -1,0 +1,48 @@
+---
+// The Fit Africa Fest logo, drawn in scripts/logo.mjs: the
+// letters are cut out of a wristband, so the logo is one shape in one colour
+// and whatever sits behind it shows through the letters. It fills with
+// --logo-colour, neon by default. Pass a label when the logo stands alone;
+// leave it out when the name is next to it.
+import logo from "../../assets/logo.json";
+
+interface Props {
+	kind?: "mark" | "icon";
+	label?: string;
+	class?: string;
+}
+
+const { kind = "mark", label, class: className } = Astro.props;
+const drawing = logo[kind];
+const [, , width, height] = drawing.viewBox.split(" ");
+---
+
+<svg
+	class:list={["logo", className]}
+	viewBox={drawing.viewBox}
+	width={width}
+	height={height}
+	role={label ? "img" : undefined}
+	aria-label={label}
+	aria-hidden={label ? undefined : "true"}
+	focusable="false"
+>
+	<path d={drawing.d} fill="var(--logo-colour, var(--color-neon))" fill-rule="evenodd" />
+</svg>
+
+<style>
+	.logo {
+		display: block;
+		height: 1em;
+		width: auto;
+		flex: none;
+	}
+
+	/* High-contrast themes repaint the page; the logo takes the colour of the
+	   text beside it, so the lockup stays one colour. */
+	@media (forced-colors: active) {
+		.logo path {
+			fill: currentColor;
+		}
+	}
+</style>

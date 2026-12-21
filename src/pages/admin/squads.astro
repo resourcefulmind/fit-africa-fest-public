@@ -1,0 +1,161 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../layouts/Staff.astro";
+import { listSquads, renameSquad, type SquadMember } from "../../lib/admin/squads";
+import { forbidden } from "../../lib/auth/refusals";
+import { lagosTime } from "../../lib/lagos-time";
+import { SQUAD_NAME_MAX } from "../../lib/squads/squad";
+import "../../styles/admin-content.css";
+
+export const prerender = false;
+
+const me = Astro.locals.staff;
+if (!me) return Astro.redirect("/signin", 303);
+
+const STATUS: Record<SquadMember["status"], string> = {
+	held: "Paying now",
+	paid: "Paid",
+	expired: "Hold expired unpaid",
+	needs_refund: "Needs refund",
+	cancelled: "Cancelled",
+};
+
+const REFUSALS = {
+	invalid: `Enter a Squad name of 1 to ${SQUAD_NAME_MAX} characters.`,
+	"name-taken": "Another Squad already has that name, even if its capital letters differ. Choose a different name.",
+	"not-found": "That Squad no longer exists.",
+} as const;
+
+const text = (form: FormData, name: string) => {
+	const value = form.get(name);
+	return typeof value === "string" ? value : "";
+};
+
+let problem: { squadId: string; message: string; typed: string } | null = null;
+const DONE: Record<string, string> = {
+	renamed: "Squad renamed. Each member's Ticket shows the new name.",
+	unchanged: "That is already the Squad's name, so nothing changed.",
+};
+const done = Astro.request.method === "GET" ? (DONE[Astro.url.searchParams.get("done") ?? ""] ?? null) : null;
+
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	const squadId = text(form, "squad");
+	const typed = text(form, "name");
+	const result = await renameSquad(env.DB, squadId, typed, me, Date.now());
+	if (result.ok) return Astro.redirect(`/admin/squads?done=${result.changed ? "renamed" : "unchanged"}#squad-${squadId}`, 303);
+	if (result.reason === "forbidden") return forbidden();
+	problem = { squadId, message: REFUSALS[result.reason], typed };
+	Astro.response.status = 422;
+}
+
+const squads = await listSquads(env.DB);
+// A Guest page exists only for a Registration that was paid.
+const hasGuestPage = (m: SquadMember) => m.status === "paid" || m.status === "cancelled";
+---
+
+<Staff title="Squads">
+	<h1>Squads</h1>
+	<p class="muted">
+		Five Guests registered and paid for together by their Squad Lead, with no Plus-Ones. Each member's Ticket shows the Squad's name,
+		so rename a Squad whose name is rude, or whose name another paid Squad also has.
+	</p>
+	{done && <p class="notice" data-kind="ok" role="status">{done}</p>}
+	{
+		problem && !squads.some((s) => s.id === problem!.squadId) && (
+			<p class="notice" data-kind="error" role="alert">
+				{problem.message}
+			</p>
+		)
+	}
+	{squads.length === 0 && <p class="muted">No Squads yet.</p>}
+
+	<ol class="entries" aria-label="Squads">
+		{
+			squads.map((s) => {
+				const lead = s.members.find((m) => m.lead);
+				const failed = problem?.squadId === s.id ? problem : null;
+				return (
+					<li id={`squad-${s.id}`}>
+						<p class="title">{s.name}</p>
+						{s.nameShared && (
+							<p class="notice" data-kind="error">
+								Another paid Squad has this name. Rename one of them.
+							</p>
+						)}
+						<p class="meta">
+							Squad Lead: {lead?.name ?? "none"}. {s.channel === "assisted" ? "Assisted Sale" : "Online"}.{" "}
+							{s.paidAt === null ? "Not paid." : `Paid ${lagosTime(s.paidAt)}.`}
+						</p>
+						<ul class="members" aria-label={`Members of ${s.name}`}>
+							{s.members.map((m) => (
+								<li>
+									{hasGuestPage(m) ? <a href={`/admin/guests/${m.registrationId}`}>{m.name}</a> : <span>{m.name}</span>}
+									<span class="meta">
+										{m.lead && "Squad Lead, "}
+										{STATUS[m.status]}
+									</span>
+								</li>
+							))}
+						</ul>
+						{failed && (
+							<p class="notice" data-kind="error" role="alert">
+								{failed.message}
+							</p>
+						)}
+						<form method="post" class="rename">
+							<input type="hidden" name="squad" value={s.id} />
+							{/* No maxlength: browsers count it in UTF-16 units, so a name with emoji would not fit; the server counts letters. */}
+							<label>
+								New name<span class="visually-hidden"> for {s.name}</span>
+								<input
+									name="name"
+									required
+									autocomplete="off"
+									value={failed ? failed.typed : s.name}
+									aria-invalid={failed ? "true" : undefined}
+								/>
+							</label>
+							<button type="submit" class="button">
+								Rename<span class="visually-hidden"> {s.name}</span>
+							</button>
+						</form>
+					</li>
+				);
+			})
+		}
+	</ol>
+</Staff>
+
+<style>
+	.members {
+		list-style: none;
+		padding: 0;
+		margin: 0;
+	}
+
+	.members li {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		gap: var(--space-2);
+		padding: var(--space-1) 0;
+		overflow-wrap: anywhere;
+	}
+
+	.rename {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: end;
+		gap: var(--space-3);
+		margin: 0;
+	}
+
+	.rename label {
+		flex: 1 1 14rem;
+	}
+
+	.title {
+		overflow-wrap: anywhere;
+	}
+</style>

@@ -1,0 +1,641 @@
+---
+import { env } from "cloudflare:workers";
+import FocusErrorSummary from "../components/FocusErrorSummary.astro";
+import TurnstileOnDemand from "../components/TurnstileOnDemand.astro";
+import Public from "../layouts/Public.astro";
+import { linkOrigin } from "../lib/auth/link-origin";
+import { naira } from "../lib/money";
+import { startPayment } from "../lib/online/checkout";
+import { paystackFee, withPaystackFee } from "../lib/online/fee";
+import { paystackFrom } from "../lib/online/paystack";
+import { getSettings } from "../lib/settings";
+import { CONTACT_EMAIL, SWEAT_PASS_PATH, TERMS_PATH, TICKET_PATH, VENUE } from "../lib/site";
+import { REFERENCE } from "../lib/online/status";
+import { createSquadHold, releaseSquadHold, squadAvailability, type SquadAvailability } from "../lib/squads/hold";
+import { readSquad, SQUAD_NAME_MAX, SQUAD_SIZE, type MemberNumber, type SquadField, type SquadInput } from "../lib/squads/squad";
+import { lastDayBefore } from "../lib/stay";
+import { verifyTurnstile } from "../lib/turnstile";
+
+// A Squad: five Guests registered and paid for together by their Squad Lead
+// (docs/specs/squads.md). The link outreach points at. Not edge-cached: it
+// follows the Admin's switch and the end time. There is no Promoter Code
+// here, and `?code=` is never read: Squads and codes are separate deals.
+export const prerender = false;
+
+const siteKey = String(env.TURNSTILE_SITE_KEY ?? "");
+const paystack = paystackFrom(env);
+const configured = paystack !== null && siteKey !== "" && Boolean(env.TURNSTILE_SECRET_KEY);
+const now = Date.now();
+let availability: SquadAvailability = configured ? await squadAvailability(env.DB, now) : { open: false, reason: "squads-closed" };
+
+const MEMBERS: MemberNumber[] = [2, 3, 4, 5];
+type Field = SquadField | "terms";
+const MESSAGES: Record<Field, string> = {
+	squadName: `Give your Squad a name, up to ${SQUAD_NAME_MAX} characters.`,
+	name: "Enter your full name, up to 100 characters.",
+	phone: "Check your phone number: a Nigerian mobile such as 0803 123 4567, or + and the country code.",
+	email: "Enter the email address your ticket and receipt should go to.",
+	...(Object.fromEntries(
+		MEMBERS.flatMap((n) => [
+			[`member${n}Name`, `Enter member ${n}'s full name, up to 100 characters.`],
+			[`member${n}Phone`, `Check member ${n}'s phone number: a Nigerian mobile such as 0803 123 4567, or + and the country code.`],
+			[`member${n}Email`, `Check member ${n}'s email address, or leave it empty.`],
+		]),
+	) as Record<Exclude<SquadField, "squadName" | "name" | "phone" | "email">, string>),
+	terms: "Tick the box to agree to the Terms and Privacy.",
+};
+const NAME_TAKEN = "Another Squad already has that name. Choose a different one.";
+
+const text = (form: FormData, name: string) => {
+	const value = form.get(name);
+	return typeof value === "string" ? value : "";
+};
+
+let values = {
+	squadName: "",
+	name: "",
+	phone: "",
+	email: "",
+	mailingList: false,
+	terms: false,
+	members: MEMBERS.map(() => ({ name: "", phone: "", email: "" })),
+};
+let problems: Field[] = [];
+let nameTaken = false;
+let refusal: string | null = null;
+
+// Back from Paystack without paying: the Squad's name and Places go at once, and the form comes back filled in.
+const params = Astro.url.searchParams;
+const cancelled = Astro.request.method === "GET" && params.get("cancelled") === "1";
+const leftRef = cancelled ? (params.get("ref") ?? "") : "";
+if (REFERENCE.test(leftRef)) {
+	const typed = await releaseSquadHold(env.DB, leftRef, now);
+	if (typed) {
+		values = { ...values, squadName: typed.squadName, ...typed.lead, members: typed.members.map((m) => ({ ...m, email: m.email ?? "" })) };
+		availability = configured ? await squadAvailability(env.DB, now) : availability;
+	}
+}
+
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	values = {
+		squadName: text(form, "squadName"),
+		name: text(form, "name"),
+		phone: text(form, "phone"),
+		email: text(form, "email"),
+		mailingList: form.get("mailingList") === "yes",
+		terms: form.get("terms") === "yes",
+		members: MEMBERS.map((n) => ({ name: text(form, `member${n}Name`), phone: text(form, `member${n}Phone`), email: text(form, `member${n}Email`) })),
+	};
+	const input: SquadInput = {
+		squadName: values.squadName,
+		lead: { name: values.name, phone: values.phone, email: values.email, mailingList: values.mailingList },
+		members: values.members,
+	};
+
+	if (availability.open && paystack !== null) {
+		// Field mistakes first: they cost nothing to check and keep the Turnstile token unspent.
+		const read = readSquad(input);
+		problems = [...(read.ok ? [] : read.fields), ...(values.terms ? [] : (["terms"] as const))];
+		if (problems.length === 0) {
+			// Before the Hold, so a script cannot take Places and fake a Sold Out.
+			const check = await verifyTurnstile(text(form, "cf-turnstile-response"), {
+				secret: env.TURNSTILE_SECRET_KEY,
+				remoteIp: Astro.request.headers.get("CF-Connecting-IP"),
+				expected: { action: "squad", hostnames: [Astro.url.hostname] },
+			});
+			if (!check.ok) {
+				if (check.reason === "missing-token" || check.reason === "rejected") {
+					refusal =
+						"We could not confirm you are a person, so nothing was charged. Wait for the check above the Pay button to finish, then press Pay again.";
+				} else {
+					console.error("turnstile", check.reason);
+					refusal = "A Squad cannot start right now, so nothing was charged. Please try again in a few minutes.";
+				}
+			} else {
+				const hold = await createSquadHold(env.DB, input, now);
+				if (hold.ok) {
+					const started = await startPayment(env.DB, paystack, hold.registrationId, linkOrigin(env.SITE_URL, Astro.url), now);
+					if (started.ok) {
+						return new Response(null, { status: 303, headers: { Location: started.authorizationUrl, "Cache-Control": "no-store" } });
+					}
+					refusal = "Paystack did not answer, so nothing was charged and we let your five places go. Please try again in a minute.";
+				} else if (hold.reason === "invalid") {
+					problems = hold.fields;
+				} else if (hold.reason === "name-taken") {
+					nameTaken = true;
+					problems = ["squadName"];
+				} else if (hold.reason === "try-again") {
+					refusal = "Places were changing as you pressed Pay, so nothing was charged. Press Pay again.";
+				} else {
+					// Squads came off sale, sold out or reached the Paystack limit while the form was open: the page says which.
+					availability = hold.reason === "sold-out" ? { open: false, reason: "sold-out", placesLeft: hold.placesLeft } : { open: false, reason: hold.reason };
+				}
+			}
+		}
+		Astro.response.status = availability.open ? 422 : 409;
+	} else {
+		Astro.response.status = 409;
+	}
+}
+Astro.response.headers.set("Cache-Control", "no-store");
+
+const settings = await getSettings(env.DB);
+const open = availability.open;
+const squadPrice = naira(settings.squadPriceKobo);
+const share = naira(settings.squadPriceKobo / SQUAD_SIZE);
+const fee = naira(paystackFee(settings.squadPriceKobo));
+const total = naira(withPaystackFee(settings.squadPriceKobo));
+// From the day after the Change Deadline, names on a new Squad are final (docs/specs/squads.md, Decisions > Change Deadline).
+const namesFinal = now >= settings.changeDeadlineAt;
+const changeDay = lastDayBefore(settings.changeDeadlineAt);
+
+const hasErrors = open && (problems.length > 0 || refusal !== null);
+const invalid = (name: Field) => problems.includes(name);
+const message = (name: Field) => (name === "squadName" && nameTaken ? NAME_TAKEN : MESSAGES[name]);
+const describedBy = (name: Field, hint?: string) => [hint, invalid(name) ? `${name}-error` : null].filter(Boolean).join(" ") || undefined;
+---
+
+<Public
+	title={`${hasErrors ? "Error: " : ""}A Squad of 5 · Fit Africa Fest`}
+	description={`Squads at Fit Africa Fest, Saturday 5 December 2026 at ${VENUE.name}, Lagos: five friends registered and paid for together.`}
+	shareImage="home"
+	shareImageAlt={`Fit Africa Fest, Saturday 5 December 2026, ${VENUE.shortName}, Lagos`}
+	light
+>
+	{
+		!availability.open && availability.reason !== "squads-closed" ? (
+			<section class="sec page" data-squads={availability.reason}>
+				<div class="wrap">
+					<div class="head">
+						<h1 class="disp">A Squad of 5</h1>
+					</div>
+					<p class="lead">
+						{availability.reason === "takings-limit"
+							? "Squads can no longer be paid online."
+							: availability.placesLeft === 0
+								? "Every place is taken or being paid for."
+								: `Only ${availability.placesLeft} ${availability.placesLeft === 1 ? "place is" : "places are"} left, so a Squad of 5 no longer fits.`}
+					</p>
+					<p class="lead">
+						{availability.reason === "takings-limit" ? (
+							<>
+								Email <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a> and we will help you register.
+							</>
+						) : availability.placesLeft === 0 ? (
+							"A place comes back when a payment is not made within 30 minutes, so check again later."
+						) : (
+							"Each of you can still get a ticket of your own, or sign up free for the Morning Workout."
+						)}
+					</p>
+					<div class="call">
+						<a class="btn dark" href={SWEAT_PASS_PATH}>
+							Sign up free
+						</a>
+						<a class="btn" href={TICKET_PATH}>
+							Get a ticket
+						</a>
+					</div>
+				</div>
+			</section>
+		) : !open ? (
+			<section class="sec page" data-squads="closed">
+				<div class="wrap">
+					<div class="head">
+						<h1 class="disp">A Squad of 5</h1>
+					</div>
+					<p class="lead">Squads are not on sale right now.</p>
+					<p class="lead">
+						You can still sign up free for the Morning Workout, or get a ticket for the after party for you and a Plus-One.
+					</p>
+					<div class="call">
+						<a class="btn dark" href={SWEAT_PASS_PATH}>
+							Sign up free
+						</a>
+						<a class="btn" href={TICKET_PATH}>
+							Get a ticket
+						</a>
+					</div>
+				</div>
+			</section>
+		) : (
+			<section class="sec page" data-squads="open">
+				<div class="wrap">
+					<div class="head">
+						<h1 class="disp">A Squad of 5</h1>
+					</div>
+					<p class="lead">
+						You pay once for you and 4 friends: {squadPrice} for all 5, which is {share} each. Each of you gets your own ticket for the Morning
+						Workout and the after party. A Squad has no Plus-Ones.
+					</p>
+
+					<form id="squad" method="post" action="/squad" class="fields" novalidate data-squad>
+						{cancelled && (
+							<p class="banner" role="status">
+								You left Paystack before paying, so nothing was charged. You can start again below.
+							</p>
+						)}
+						{hasErrors && (
+							<div class="problems" role="alert" tabindex="-1" data-error-summary>
+								<p>
+									<b>{refusal ?? "Check the highlighted fields:"}</b>
+								</p>
+								{problems.length > 0 && (
+									<ul>
+										{problems.map((p) => (
+											<li>
+												<a href={`#squad-${p}`}>{message(p)}</a>
+											</li>
+										))}
+									</ul>
+								)}
+							</div>
+						)}
+
+						<div class="f">
+							<label for="squad-squadName">Squad name</label>
+							<input
+								id="squad-squadName"
+								name="squadName"
+								required
+								maxlength={SQUAD_NAME_MAX * 2}
+								autocomplete="off"
+								value={values.squadName}
+								aria-invalid={invalid("squadName") ? "true" : undefined}
+								aria-describedby={describedBy("squadName", "squadName-hint")}
+							/>
+							<p class="hint" id="squadName-hint">
+								Up to {SQUAD_NAME_MAX} characters. It goes on all five tickets.
+							</p>
+							{invalid("squadName") && (
+								<p class="error" id="squadName-error">
+									{message("squadName")}
+								</p>
+							)}
+						</div>
+
+						<fieldset class="person">
+							<legend>You, the one paying</legend>
+							<div class="f">
+								<label for="squad-name">Full name</label>
+								<input
+									id="squad-name"
+									name="name"
+									required
+									maxlength="100"
+									autocomplete="name"
+									placeholder="As it should read on your ticket"
+									value={values.name}
+									aria-invalid={invalid("name") ? "true" : undefined}
+									aria-describedby={describedBy("name")}
+								/>
+								{invalid("name") && (
+									<p class="error" id="name-error">
+										{MESSAGES.name}
+									</p>
+								)}
+							</div>
+							<div class="two">
+								<div class="f">
+									<label for="squad-phone">Phone</label>
+									<input
+										id="squad-phone"
+										name="phone"
+										type="tel"
+										required
+										autocomplete="tel"
+										placeholder="0803 000 0000"
+										value={values.phone}
+										aria-invalid={invalid("phone") ? "true" : undefined}
+										aria-describedby={describedBy("phone")}
+									/>
+									{invalid("phone") && (
+										<p class="error" id="phone-error">
+											{MESSAGES.phone}
+										</p>
+									)}
+								</div>
+								<div class="f">
+									<label for="squad-email">Email</label>
+									<input
+										id="squad-email"
+										name="email"
+										type="email"
+										required
+										maxlength="254"
+										autocomplete="email"
+										placeholder="you@example.com"
+										value={values.email}
+										aria-invalid={invalid("email") ? "true" : undefined}
+										aria-describedby={describedBy("email", "email-hint")}
+									/>
+									<p class="hint" id="email-hint">
+										Your ticket and the Paystack receipt go here.
+									</p>
+									{invalid("email") && (
+										<p class="error" id="email-error">
+											{MESSAGES.email}
+										</p>
+									)}
+								</div>
+							</div>
+						</fieldset>
+
+						{MEMBERS.map((n, i) => (
+							<fieldset class="person" data-member={n}>
+								<legend>Member {n}</legend>
+								<div class="f">
+									<label for={`squad-member${n}Name`}>Full name</label>
+									<input
+										id={`squad-member${n}Name`}
+										name={`member${n}Name`}
+										required
+										maxlength="100"
+										autocomplete="off"
+										placeholder="As it should read on their ticket"
+										value={values.members[i].name}
+										aria-invalid={invalid(`member${n}Name`) ? "true" : undefined}
+										aria-describedby={describedBy(`member${n}Name`)}
+									/>
+									{invalid(`member${n}Name`) && (
+										<p class="error" id={`member${n}Name-error`}>
+											{MESSAGES[`member${n}Name`]}
+										</p>
+									)}
+								</div>
+								<div class="two">
+									<div class="f">
+										<label for={`squad-member${n}Phone`}>Phone</label>
+										<input
+											id={`squad-member${n}Phone`}
+											name={`member${n}Phone`}
+											type="tel"
+											required
+											autocomplete="off"
+											placeholder="0803 000 0000"
+											value={values.members[i].phone}
+											aria-invalid={invalid(`member${n}Phone`) ? "true" : undefined}
+											aria-describedby={describedBy(`member${n}Phone`)}
+										/>
+										{invalid(`member${n}Phone`) && (
+											<p class="error" id={`member${n}Phone-error`}>
+												{MESSAGES[`member${n}Phone`]}
+											</p>
+										)}
+									</div>
+									<div class="f">
+										<label for={`squad-member${n}Email`}>
+											Their email <span>(optional)</span>
+										</label>
+										<input
+											id={`squad-member${n}Email`}
+											name={`member${n}Email`}
+											type="email"
+											maxlength="254"
+											autocomplete="off"
+											value={values.members[i].email}
+											aria-invalid={invalid(`member${n}Email`) ? "true" : undefined}
+											aria-describedby={describedBy(`member${n}Email`, "members-hint")}
+										/>
+										{invalid(`member${n}Email`) && (
+											<p class="error" id={`member${n}Email-error`}>
+												{MESSAGES[`member${n}Email`]}
+											</p>
+										)}
+									</div>
+								</div>
+							</fieldset>
+						))}
+						<p class="hint" id="members-hint">
+							A member's ticket goes to their email if you give one. After you pay, you can also send each ticket on WhatsApp.
+						</p>
+
+						<div class="consent">
+							<label class="cb">
+								<input type="checkbox" name="mailingList" value="yes" checked={values.mailingList} />
+								<span>Tell me about the next Fit Africa Fest.</span>
+							</label>
+							<label class="cb" id="squad-terms">
+								<input
+									type="checkbox"
+									name="terms"
+									value="yes"
+									required
+									checked={values.terms}
+									aria-invalid={invalid("terms") ? "true" : undefined}
+									aria-describedby={describedBy("terms")}
+								/>
+								<span>
+									I agree to the <a href={TERMS_PATH}>Terms and Privacy</a>.{" "}
+									{namesFinal ? "Names cannot be changed after you pay." : `Names can change until ${changeDay}.`}
+								</span>
+							</label>
+							{invalid("terms") && (
+								<p class="error" id="terms-error">
+									{MESSAGES.terms}
+								</p>
+							)}
+						</div>
+
+						<div class="sum" data-squad-total>
+							<div class="row">
+								<span>Squad of 5</span>
+								<b>{squadPrice}</b>
+							</div>
+							<div class="row">
+								<span>Service fee</span>
+								<b>{fee}</b>
+							</div>
+							<div class="row to-pay">
+								<span>To pay</span>
+								<b>{total}</b>
+							</div>
+							<p class="hint">Card, bank transfer, USSD or OPay, through Paystack.</p>
+						</div>
+						<div class="cf-turnstile" data-sitekey={siteKey} data-action="squad" data-theme="light" data-size="flexible" />
+						<button type="submit" class="btn dark pay">
+							Pay {total}
+						</button>
+						<p class="hint">We keep your five places for 30 minutes while you pay.</p>
+					</form>
+				</div>
+			</section>
+		)
+	}
+	{open && <TurnstileOnDemand />}
+	{hasErrors && <FocusErrorSummary />}
+</Public>
+
+<style>
+	.page {
+		padding-top: calc(var(--space-9) + var(--space-7));
+	}
+
+	.lead + .lead {
+		margin-top: var(--space-5);
+	}
+
+	.call {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-4);
+		margin-top: var(--space-7);
+	}
+
+	.fields {
+		display: grid;
+		gap: var(--space-6);
+		max-width: 720px;
+		margin-top: var(--space-7);
+		/* The site declares a dark colour scheme; this form sits on paper, so native controls draw light. */
+		color-scheme: light;
+	}
+
+	.person {
+		display: grid;
+		gap: var(--space-4);
+		border: 0;
+		border-top: 2px solid var(--color-ink);
+		padding: var(--space-5) 0 0;
+		margin: 0;
+	}
+
+	.person legend {
+		float: left;
+		width: 100%;
+		margin-bottom: var(--space-4);
+		font-family: var(--font-display);
+		font-size: 28px;
+		font-weight: var(--weight-regular);
+		text-transform: uppercase;
+		line-height: 0.95;
+	}
+
+	.two {
+		display: grid;
+		gap: var(--space-4);
+	}
+
+	label {
+		display: block;
+		font-size: var(--text-field-label);
+		font-weight: var(--weight-semibold);
+		margin-bottom: var(--space-2);
+	}
+
+	label span {
+		font-weight: var(--weight-regular);
+		color: var(--color-muted-on-paper);
+	}
+
+	input:not([type="checkbox"]) {
+		width: 100%;
+		min-height: 56px;
+		padding: 0 var(--space-4);
+		font: inherit;
+		font-size: 17px;
+		color: var(--color-ink);
+		background: var(--color-card);
+		border: 1px solid var(--color-line-on-paper);
+		border-radius: 2px;
+		transition:
+			border-color 0.15s,
+			box-shadow 0.15s;
+	}
+
+	input:not([type="checkbox"]):hover {
+		border-color: rgba(11, 12, 14, 0.4);
+	}
+
+	input:not([type="checkbox"]):focus {
+		outline: none;
+		border-color: var(--color-ink);
+		box-shadow: 0 0 0 4px var(--color-neon);
+	}
+
+	input[aria-invalid="true"] {
+		border-color: var(--color-ink);
+		border-width: 2px;
+	}
+
+	.consent {
+		display: grid;
+		gap: var(--space-3);
+	}
+
+	.cb {
+		display: flex;
+		align-items: flex-start;
+		gap: var(--space-3);
+		margin: 0;
+		font-weight: var(--weight-regular);
+		cursor: pointer;
+	}
+
+	.cb input {
+		flex: none;
+		width: 22px;
+		height: 22px;
+		margin-top: 1px;
+		accent-color: var(--color-ink);
+	}
+
+	.cb span {
+		color: var(--color-ink);
+	}
+
+	.hint {
+		margin-top: var(--space-2);
+		font-size: 13px;
+		color: var(--color-muted-on-paper);
+	}
+
+	.error {
+		margin-top: var(--space-2);
+		font-size: 14px;
+		font-weight: var(--weight-semibold);
+	}
+
+	.problems,
+	.banner {
+		padding: var(--space-4);
+		border-left: 6px solid var(--color-ink);
+		background: var(--color-card);
+	}
+
+	.problems ul {
+		margin-top: var(--space-2);
+		padding-left: var(--space-5);
+	}
+
+	.sum {
+		border-top: 2px solid var(--color-ink);
+		padding-top: var(--space-4);
+	}
+
+	.row {
+		display: flex;
+		justify-content: space-between;
+		gap: var(--space-4);
+		padding: var(--space-2) 0;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.to-pay {
+		border-top: 1px solid var(--color-line-on-paper);
+		margin-top: var(--space-2);
+		padding-top: var(--space-3);
+		font-size: var(--text-lead);
+		font-weight: var(--weight-semibold);
+	}
+
+	.pay {
+		justify-self: start;
+	}
+
+	@media (min-width: 620px) {
+		.two {
+			grid-template-columns: 1fr 1fr;
+		}
+	}
+</style>

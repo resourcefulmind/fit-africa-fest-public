@@ -1,0 +1,79 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../layouts/Staff.astro";
+import { activityDetail, listActivity, type Activity } from "../../lib/admin/dashboard";
+import { auditLabel } from "../../lib/audit";
+import { lagosTime } from "../../lib/lagos-time";
+import { naira } from "../../lib/money";
+
+export const prerender = false;
+
+const me = Astro.locals.staff;
+if (!me) return Astro.redirect("/signin", 303);
+
+const PAGE = 100;
+const before = Number(Astro.url.searchParams.get("before"));
+const entries = await listActivity(env.DB, {
+	limit: PAGE,
+	before: Number.isSafeInteger(before) && before > 0 ? before : undefined,
+});
+
+/** The stored record as short "key: value" pairs, money in naira, for when the plain line is not enough. */
+function describe(entry: Activity): string {
+	if (entry.detail === null) return "";
+	return Object.entries(entry.detail)
+		.map(([key, value]) => `${key}: ${key.endsWith("Kobo") && typeof value === "number" ? naira(value) : String(value)}`)
+		.join(", ");
+}
+---
+
+<Staff title="Audit log">
+	<h1>Audit log</h1>
+	<p class="muted">Every change to a Ticket, Registration, Handover, setting, staff member or Partner enquiry, newest first.</p>
+
+	{
+		entries.length === 0 ? (
+			<p>No entries.</p>
+		) : (
+			<ol class="entries">
+				{entries.map((entry) => (
+					<li>
+						<strong>{auditLabel(entry.action)}</strong>
+						<span>{activityDetail(entry)}</span>
+						<span class="muted">
+							{entry.actorName ?? "System"}, {lagosTime(entry.at)}
+						</span>
+						<details class="detail">
+							<summary>Record</summary>
+							{entry.subject} <code>{entry.subjectId}</code>
+							{entry.detail && <>: {describe(entry)}</>}
+						</details>
+					</li>
+				))}
+			</ol>
+		)
+	}
+
+	{entries.length === PAGE && <p><a href={`/admin/audit?before=${entries.at(-1)!.id}`}>Older entries</a></p>}
+</Staff>
+
+<style>
+	.entries {
+		display: grid;
+		gap: var(--space-3);
+		padding: 0;
+		list-style: none;
+	}
+
+	.entries li {
+		display: grid;
+		gap: var(--space-1);
+		padding-bottom: var(--space-3);
+		border-bottom: 1px solid var(--color-line-on-ink);
+	}
+
+	.entries code,
+	.detail {
+		overflow-wrap: anywhere;
+	}
+</style>

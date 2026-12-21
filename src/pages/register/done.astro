@@ -1,0 +1,509 @@
+---
+import { env } from "cloudflare:workers";
+import Base from "../../layouts/Base.astro";
+import AddToCalendar from "../../components/site/AddToCalendar.astro";
+import Logo from "../../components/site/Logo.astro";
+import SendOnWhatsApp from "../../components/site/SendOnWhatsApp.astro";
+import { linkOrigin } from "../../lib/auth/link-origin";
+import { calendarEvent, programmeSpan } from "../../lib/calendar";
+import { paystackFrom } from "../../lib/online/paystack";
+import { registrationStatus } from "../../lib/online/status";
+import type { TicketKind } from "../../lib/sales/tickets";
+import { firstName, shareMessage, ticketMessage, ticketUrl, whatsappShareLink } from "../../lib/sales/whatsapp";
+import { CONTACT_EMAIL, SQUAD_PATH, TICKET_PATH, VENUE } from "../../lib/site";
+
+export const prerender = false;
+
+// Paystack sends the Guest back here with `?reference=` (and `trxref=`); `ref` is our own short form.
+const params = Astro.url.searchParams;
+const reference = params.get("ref") ?? params.get("reference") ?? params.get("trxref") ?? "";
+
+// The reference leads to the Tickets, so this page is treated like a Ticket link.
+const PRIVATE_HEADERS = {
+	"Cache-Control": "no-store",
+	"Referrer-Policy": "no-referrer",
+	"X-Robots-Tag": "noindex, nofollow",
+};
+
+const status = await registrationStatus(env.DB, paystackFrom(env), reference, Date.now());
+if (status.state === "unknown") {
+	const text = `We could not find that payment. If money left your account, do not pay again: email ${CONTACT_EMAIL} with your Paystack receipt. Otherwise, register at fitafricafest.com/register.`;
+	return new Response(text, {
+		status: 404,
+		headers: { ...PRIVATE_HEADERS, "Content-Type": "text/plain; charset=utf-8" },
+	});
+}
+for (const [name, value] of Object.entries(PRIVATE_HEADERS)) Astro.response.headers.set(name, value);
+
+const origin = linkOrigin(env.SITE_URL, Astro.url);
+const KIND: Record<TicketKind, string> = { guest: "Guest", plus_one: "Plus-One" };
+const pollUrl = `/api/register/status?ref=${encodeURIComponent(reference)}`;
+const self = `/register/done?ref=${encodeURIComponent(reference)}`;
+// Unpaid states have no Tickets to count, so the status says whether a Plus-One was named.
+const two = status.tickets.length > 1 || status.plusOne === true || status.squad !== undefined;
+// A Squad (docs/specs/squads.md): the Squad Lead sees all five Tickets and sends each member theirs.
+const squad = status.squad;
+const mailto = `mailto:${CONTACT_EMAIL}`;
+// Once paid, "Add to calendar" carries the Guest's own Ticket link (the Guest's Ticket comes first).
+const guestTicket = status.state === "paid" && !status.roomPayment ? status.tickets[0] : undefined;
+const calendar = guestTicket && calendarEvent(await programmeSpan(env.DB), origin, ticketUrl(origin, guestTicket.code));
+---
+
+<Base title="Your registration · Fit Africa Fest" description="Your Fit Africa Fest registration." personal>
+	<header class="top">
+		<div class="in">
+			<a class="wordmark" href="/"><Logo kind="icon" class="wm-icon" />Fit Africa Fest</a>
+			<div class="meta"><span><b>FAF-03</b></span><span class="meta-date">Sat 05.12.26</span></div>
+		</div>
+	</header>
+	<div class="stripe" aria-hidden="true"></div>
+
+	<main class="page" data-state={status.state} data-poll={status.state === "waiting" || status.state === "ended" ? pollUrl : undefined}>
+		{
+			status.roomPayment && status.state === "paid" ? (
+				<>
+					<h1>Deluxe Suite booked</h1>
+					<p class="lede" role="status" data-testid="accommodation">
+						Payment confirmed. Your Deluxe Suite at {VENUE.shortName} is booked for the night of Saturday 5 December, and your
+						{status.tickets.length > 1 ? " tickets now show it" : " ticket now shows it"}. The hotel gets your name and phone
+						number on our room list.
+					</p>
+					<ul class="tickets">
+						{status.tickets.map((t) => (
+							<li class="ticket" data-kind={t.kind}>
+								<p class="kind">{KIND[t.kind]}</p>
+								<p class="who">{t.name}</p>
+								<a class="open" href={ticketUrl(origin, t.code)}>
+									Open ticket<span class="visually-hidden"> for {t.name}</span>
+								</a>
+							</li>
+						))}
+					</ul>
+				</>
+			) : status.roomPayment && status.state === "needs-refund" ? (
+				<>
+					<h1>Payment received</h1>
+					<p class="lede" role="status">
+						Your Deluxe Suite payment reached us after the last suite had gone, or after the last day to book, so we could not add a
+						suite. The Organising Committee will return that payment to you in full. Your {two ? "tickets are" : "ticket is"} not
+						affected.
+					</p>
+				</>
+			) : status.roomPayment ? (
+				<>
+					<h1>Confirming your payment</h1>
+					<p class="lede" role="status" data-status>
+						Paystack is confirming your Deluxe Suite payment with us. This usually takes a few seconds, and this page updates by
+						itself. Please don't pay again.
+					</p>
+					<noscript>
+						<p class="note">
+							<a href={self}>Check again</a>
+						</p>
+					</noscript>
+				</>
+			) : status.state === "paid" ? (
+				<>
+					<h1>{squad ? "Your Squad is in" : "You're in"}</h1>
+					{squad && (
+						<p class="squad" data-squad>
+							Squad: <b>{squad.name}</b>
+						</p>
+					)}
+					<p class="lede" role="status">
+						Payment confirmed.{" "}
+						{squad
+							? "Here are your Squad's 5 tickets. Send each person their ticket on WhatsApp now, so they have it to show at the gate. We've also emailed your ticket to you, and each member's ticket to them if you gave their email."
+							: status.tickets.length > 1
+								? "Here are both tickets: open each one and keep both links. Yours is on its way to your email too."
+								: "Here is your ticket: open it and keep the link. It is on its way to your email too."}
+					</p>
+					<ul class="tickets">
+						{status.tickets.map((t) => (
+							<li class="ticket" data-kind={t.kind}>
+								<p class="kind">{squad ? (t.squadLead ? "Squad Lead" : "Squad member") : KIND[t.kind]}</p>
+								<p class="who">{t.name}</p>
+								{/* The Ticket's own perforation, so the two cards read as the tickets they are. */}
+								<div class="perf" aria-hidden="true">
+									<i />
+									<i />
+								</div>
+								<div class="acts">
+									<a class="open" href={ticketUrl(origin, t.code)}>
+										Open ticket<span class="visually-hidden"> for {t.name}</span>
+									</a>
+									{/* The Guest's own WhatsApp: on their "Message yourself" chat to keep the Ticket, or on a chat with the Plus-One. */}
+									{t.kind === "guest" && (!squad || t.squadLead) ? (
+										<SendOnWhatsApp class="send" href={whatsappShareLink(t.phone, shareMessage(ticketUrl(origin, t.code), "ticket"))}>
+											Save to my WhatsApp
+										</SendOnWhatsApp>
+									) : (
+										<SendOnWhatsApp class="send" href={whatsappShareLink(t.phone, ticketMessage(t.name, ticketUrl(origin, t.code)))}>
+											Send to {firstName(t.name)}'s WhatsApp
+										</SendOnWhatsApp>
+									)}
+								</div>
+								{/* Under the Plus-One's own buttons, where the action it describes is. */}
+								{t.kind === "plus_one" && (
+									<p class="send-note">
+										Send your Plus-One their ticket now: it is the one they show at the gate. The WhatsApp button opens your
+										WhatsApp with it ready to send, and it reaches their email only if you gave one.
+									</p>
+								)}
+							</li>
+						))}
+					</ul>
+					{status.room && (
+						<p class="note" data-testid="accommodation">
+							<b>Accommodation:</b> your Deluxe Suite at {VENUE.shortName} is booked for the night of Saturday 5 December. The
+							hotel gets your name and phone number on our room list.
+						</p>
+					)}
+					{calendar && guestTicket && (
+						<AddToCalendar class="add-cal" event={calendar} icsHref={`/t/${guestTicket.code}.ics`} />
+					)}
+				</>
+			) : status.state === "needs-refund" ? (
+				<>
+					<h1>Payment received</h1>
+					<p class="lede" role="status">
+						{squad
+							? "Your payment reached us after your 30 minutes ran out. By then fewer than 5 places were left, so we could not give your Squad its tickets."
+							: "Your payment reached us after your 30 minutes ran out, and by then every place, or every discounted ticket on your code, had gone, so we could not issue a ticket."}{" "}
+						The Organising Committee will return that payment to you in full. Keep this page's link in case they ask for it.
+					</p>
+				</>
+			) : status.state === "cancelled" ? (
+				<>
+					<h1>Registration cancelled</h1>
+					<p class="lede" role="status">
+						The Organising Committee cancelled this registration and is returning your
+						payment, so {two ? "its tickets" : "its ticket"} will not get you in. Questions: <a href={mailto}>{CONTACT_EMAIL}</a>.
+					</p>
+				</>
+			) : status.state === "ended" ? (
+				<>
+					<h1>Your 30 minutes ran out</h1>
+					<p class="lede" role="status" data-status>
+						No payment reached us within 30 minutes, so we let your {two ? "places" : "place"} go. If you did pay, keep this
+						page open: it shows your {two ? "tickets" : "ticket"} as soon as Paystack confirms. If nothing changes within 15
+						minutes, email <a href={mailto}>{CONTACT_EMAIL}</a> before you pay again. Otherwise,{" "}
+						<a href={squad ? SQUAD_PATH : TICKET_PATH}>{squad ? "start your Squad again" : "register again"}</a>.
+					</p>
+				</>
+			) : (
+				<>
+					<h1>Confirming your payment</h1>
+					<p class="lede" role="status" data-status>
+						Paystack is confirming your payment with us. This usually takes a few seconds, and this page updates by itself.
+						Please don't pay again.
+					</p>
+					<noscript>
+						<p class="note">
+							<a href={self}>Check again</a>
+						</p>
+					</noscript>
+				</>
+			)
+		}
+	</main>
+</Base>
+
+<script>
+	// Polls our own server (never Paystack) until the Registration is paid,
+	// then reloads so the page renders the Tickets.
+	const main = document.querySelector<HTMLElement>("main[data-poll]");
+	const url = main?.dataset.poll;
+	if (url) {
+		const started = Date.now();
+		const tick = async () => {
+			try {
+				const response = await fetch(url, { cache: "no-store" });
+				const body = (await response.json()) as { state: string };
+				if (body.state !== main!.dataset.state) {
+					location.reload();
+					return;
+				}
+			} catch {
+				// Poor signal: try again on the next tick.
+			}
+			if (Date.now() - started < 15 * 60 * 1000) setTimeout(tick, 3000);
+		};
+		setTimeout(tick, 2000);
+	}
+</script>
+
+<style>
+	:global(body) {
+		--focus-ring: var(--color-ink);
+		background: var(--color-paper);
+		color: var(--color-ink);
+	}
+
+	/* Ink and blue surfaces on this paper page keep the neon ring. */
+	.top,
+	.ticket[data-kind="plus_one"] {
+		--focus-ring: var(--color-neon);
+	}
+
+	.top {
+		background: var(--color-ink);
+		color: var(--color-card);
+	}
+
+	.top .in {
+		max-width: 1080px;
+		margin: 0 auto;
+		padding: 0 var(--pad-phone);
+		height: 60px;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+	}
+
+	.wordmark {
+		font-family: var(--font-display);
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		font-size: 20px;
+		letter-spacing: 0.02em;
+		text-transform: uppercase;
+		color: var(--color-card);
+		text-decoration: none;
+	}
+
+	.wordmark :global(.wm-icon) {
+		height: 26px;
+	}
+
+	.meta {
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+		color: var(--color-muted-on-ink);
+		display: flex;
+		gap: var(--space-4);
+	}
+
+	.meta b {
+		color: var(--color-neon);
+		font-weight: var(--weight-semibold);
+	}
+
+	.stripe {
+		height: 6px;
+		background: var(--color-neon);
+	}
+
+	.page {
+		max-width: 1080px;
+		margin: 0 auto;
+		padding: var(--space-7) var(--pad-phone) var(--space-9);
+	}
+
+	h1 {
+		font-family: var(--font-display);
+		font-weight: var(--weight-regular);
+		text-transform: uppercase;
+		font-size: var(--text-headline);
+		line-height: var(--leading-headline);
+		max-width: 12ch;
+		/* "Your Squad is in" would otherwise leave "in" alone on the last line. */
+		text-wrap: balance;
+	}
+
+	.squad {
+		margin-top: var(--space-3);
+		font-size: var(--text-lead);
+	}
+
+	.lede {
+		margin-top: var(--space-4);
+		max-width: 44ch;
+		font-size: var(--text-lead);
+		color: var(--color-muted-on-paper);
+	}
+
+	.lede a,
+	.note a {
+		color: inherit;
+		text-underline-offset: 3px;
+	}
+
+	/* Each card is as tall as its own content, so the Guest card has no empty band beside the Plus-One's note. */
+	.tickets {
+		list-style: none;
+		padding: 0;
+		margin-top: var(--space-7);
+		display: grid;
+		gap: var(--space-4);
+		align-items: start;
+	}
+
+	.ticket {
+		--ticket-fill: var(--color-neon);
+		--ticket-text: var(--color-ink);
+		padding: var(--space-5);
+		background: var(--ticket-fill);
+		color: var(--ticket-text);
+	}
+
+	.ticket[data-kind="plus_one"] {
+		--ticket-fill: var(--color-electric-blue);
+		--ticket-text: var(--color-card);
+	}
+
+	.kind {
+		font-family: var(--font-display);
+		font-size: 48px;
+		line-height: 0.85;
+		text-transform: uppercase;
+	}
+
+	.who {
+		margin-top: var(--space-3);
+		font-size: 24px;
+		font-weight: var(--weight-heavy);
+	}
+
+	.open {
+		display: inline-flex;
+		align-items: center;
+		min-height: 48px;
+		margin-top: var(--space-4);
+		padding: 0 var(--space-5);
+		background: var(--color-ink);
+		color: var(--color-neon);
+		font-weight: var(--weight-heavy);
+		text-decoration: none;
+	}
+
+	.perf {
+		position: relative;
+		height: 20px;
+		margin: var(--space-4) calc(-1 * var(--space-5)) 0;
+	}
+
+	.perf::before {
+		content: "";
+		position: absolute;
+		left: 18px;
+		right: 18px;
+		top: 9px;
+		border-top: 2px dashed currentColor;
+		opacity: 0.35;
+	}
+
+	/* The notches are cut from the page's paper. */
+	.perf i {
+		position: absolute;
+		top: 0;
+		width: 20px;
+		height: 20px;
+		border-radius: 50%;
+		background: var(--color-paper);
+	}
+
+	.perf i:first-child {
+		left: -10px;
+	}
+
+	.perf i:last-child {
+		right: -10px;
+	}
+
+	.send-note {
+		margin-top: var(--space-4);
+		max-width: 44ch;
+		font-size: 15px;
+		line-height: 1.45;
+	}
+
+	.acts {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-3);
+		margin-top: var(--space-4);
+	}
+
+	.acts .open {
+		margin-top: 0;
+	}
+
+	/* Beside "Open ticket", so the same 48px height; a long first name wraps rather than overflowing. */
+	.acts :global(.send) {
+		height: auto;
+		min-height: 48px;
+		white-space: normal;
+	}
+
+	.note {
+		margin-top: var(--space-5);
+		max-width: 44ch;
+	}
+
+	.page :global(.add-cal) {
+		margin-top: var(--space-6);
+	}
+
+	.visually-hidden {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+
+	@media (min-width: 900px) {
+		.tickets {
+			grid-template-columns: 1fr 1fr;
+		}
+	}
+
+	/* The lockup stays on one line and steps down a size on the narrowest
+	   phones; the edition and date may wrap when text is enlarged. */
+	.wordmark,
+	.meta b {
+		white-space: nowrap;
+	}
+
+	.meta {
+		min-width: 0;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		text-align: right;
+	}
+
+	@media (max-width: 380px) {
+		.wordmark {
+			font-size: 17px;
+		}
+
+		.wordmark :global(.wm-icon) {
+			height: 22px;
+		}
+
+		.meta {
+			gap: var(--space-2);
+		}
+	}
+
+	@media (max-width: 340px) {
+		.wordmark {
+			font-size: 16px;
+		}
+
+		.wordmark :global(.wm-icon) {
+			height: 21px;
+		}
+
+		/* The page below carries the date, so the narrowest header drops it. */
+		.meta-date {
+			display: none;
+		}
+	}
+</style>

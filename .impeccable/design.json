@@ -1,0 +1,418 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-10-29T09:01:53+00:00",
+  "title": "Design System: Fit Africa Fest",
+  "extensions": {
+    "colorMeta": {
+      "neon": {
+        "role": "primary",
+        "displayName": "Wristband Neon",
+        "canonical": "#e6ff3a",
+        "tonalRamp": [
+          "#2c3300",
+          "#4a5600",
+          "#6c7d00",
+          "#91a700",
+          "#b8d100",
+          "#d6f01a",
+          "#e6ff3a",
+          "#f6ffc2"
+        ]
+      },
+      "electric-blue": {
+        "role": "secondary",
+        "displayName": "Plus-One Electric Blue",
+        "canonical": "#1f2cff",
+        "tonalRamp": [
+          "#050a4d",
+          "#0a137f",
+          "#111cb8",
+          "#1f2cff",
+          "#4f59ff",
+          "#7f86ff",
+          "#b0b4ff",
+          "#e3e5ff"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Lagos Night Ink",
+        "canonical": "#0b0c0e",
+        "tonalRamp": [
+          "#0b0c0e",
+          "#1b1c20",
+          "#2f3136",
+          "#46484e",
+          "#64666c",
+          "#8a8c92",
+          "#b4b6bb",
+          "#e1e2e4"
+        ]
+      },
+      "paper": {
+        "role": "neutral",
+        "displayName": "Paper",
+        "canonical": "#f3f3ef",
+        "tonalRamp": [
+          "#262622",
+          "#3f3f3a",
+          "#5d5d57",
+          "#80807a",
+          "#a6a6a0",
+          "#cbcbc6",
+          "#e3e4de",
+          "#f3f3ef"
+        ]
+      },
+      "card": {
+        "role": "neutral",
+        "displayName": "Card White",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#262626",
+          "#404040",
+          "#5e5e5e",
+          "#808080",
+          "#a3a3a3",
+          "#c7c7c7",
+          "#e6e6e6",
+          "#ffffff"
+        ]
+      },
+      "muted-on-paper": {
+        "role": "neutral",
+        "displayName": "Muted on Paper",
+        "canonical": "#5d6066",
+        "tonalRamp": [
+          "#1c1d1f",
+          "#33363b",
+          "#5d6066",
+          "#6d7076",
+          "#8a8c92",
+          "#a9abb1",
+          "#c9cbcf",
+          "#e6e7e9"
+        ]
+      },
+      "muted-on-ink": {
+        "role": "neutral",
+        "displayName": "Muted on Ink",
+        "canonical": "#a9abb1",
+        "tonalRamp": [
+          "#1c1d1f",
+          "#33363b",
+          "#5d6066",
+          "#7d8085",
+          "#a9abb1",
+          "#b8bac0",
+          "#d6d8dc",
+          "#eeeff1"
+        ]
+      },
+      "line-on-paper": {
+        "role": "neutral",
+        "displayName": "Hairline on Paper",
+        "canonical": "rgba(11,12,14,.2)",
+        "tonalRamp": []
+      },
+      "line-on-ink": {
+        "role": "neutral",
+        "displayName": "Hairline on Ink",
+        "canonical": "rgba(255,255,255,.16)",
+        "tonalRamp": []
+      },
+      "glass-tint": {
+        "role": "neutral",
+        "displayName": "Glass Tint",
+        "canonical": "rgba(18,19,22,.8)",
+        "tonalRamp": []
+      },
+      "glass-tint-on-light": {
+        "role": "neutral",
+        "displayName": "Glass Tint on Light",
+        "canonical": "rgba(14,15,18,.8)",
+        "tonalRamp": []
+      }
+    },
+    "typographyMeta": {
+      "display-final": {
+        "displayName": "Display Final",
+        "purpose": "The closing call on Home only."
+      },
+      "display": {
+        "displayName": "Display",
+        "purpose": "Section titles in Anton caps."
+      },
+      "display-hero": {
+        "displayName": "Display Hero",
+        "purpose": "The two hero lines over the day and night photos."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "The single title of an Operate page (Register, Your Ticket)."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Timetable rows, offer column heads, form step heads, Ticket kind."
+      },
+      "numeral": {
+        "displayName": "Numeral",
+        "purpose": "Prices, the countdown and the FAF-03 catalogue mark; 24px to 96px by context."
+      },
+      "lead": {
+        "displayName": "Lead",
+        "purpose": "Section introductions, max 46ch."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "All running copy."
+      },
+      "button": {
+        "displayName": "Button",
+        "purpose": "Every button label, sentence case."
+      },
+      "field-label": {
+        "displayName": "Field label",
+        "purpose": "Form labels above inputs."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Uppercase band facts, times, fact terms and header meta; 11px to 13px."
+      }
+    },
+    "shadows": [
+      {
+        "name": "liquid-glass",
+        "value": "inset 0 1px 0 rgba(255,255,255,.22), inset 0 -1px 0 rgba(255,255,255,.06), 0 10px 30px rgba(0,0,0,.28)",
+        "purpose": "Floating controls only, with background rgba(18,19,22,.8) over photos and ink or rgba(14,15,18,.8) over light paper (white text keeps AA on both), backdrop-filter blur(22px) saturate(170%) and a 1px rgba(255,255,255,.14) border."
+      },
+      {
+        "name": "liquid-glass-fallback",
+        "value": "background: rgba(18,19,22,.94) (no blur support); rgba(18,19,22,.96) with backdrop-filter none (prefers-reduced-transparency)",
+        "purpose": "Required solid fallback for every liquid-glass control."
+      },
+      {
+        "name": "switch-knob",
+        "value": "0 1px 3px rgba(0,0,0,.25)",
+        "purpose": "The toggle thumb only."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-signature",
+        "value": "cubic-bezier(.16,1,.3,1)",
+        "purpose": "Opening slide of day and night panels (0.9s, night delayed 0.08s), hero lines rise (0.7s), countdown flip (0.6s)."
+      },
+      {
+        "name": "ease-snap",
+        "value": "cubic-bezier(.2,1.4,.4,1)",
+        "purpose": "The band snapping shut like a wristband (scaleX .02 to 1.012 to 1, 0.55s); planned for the Ticket snapping on at payment confirmation."
+      },
+      {
+        "name": "ease-standard",
+        "value": "cubic-bezier(.2,.8,.2,1)",
+        "purpose": "Action bar slide-in (0.35s) and switch knob (0.22s)."
+      },
+      {
+        "name": "duration-press",
+        "value": "120ms",
+        "purpose": "Button lift of 1px on hover."
+      },
+      {
+        "name": "duration-field",
+        "value": "150ms",
+        "purpose": "Input stroke and focus ring."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "prefers-reduced-motion: reduce disables every animation and transition",
+        "purpose": "Mandatory on every surface."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "phone",
+        "value": "390px"
+      },
+      {
+        "name": "desktop",
+        "value": "900px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Neon, square, ink label; the \"Get your ticket\" action on ink ground.",
+      "html": "<a class=\"ds-btn-primary\" href=\"#\">Get your ticket</a>",
+      "css": ".ds-btn-primary{display:inline-flex;align-items:center;justify-content:center;height:56px;padding:0 24px;background:#e6ff3a;color:#0b0c0e;font-family:\"Bricolage Grotesque\",sans-serif;font-weight:800;font-size:17px;text-decoration:none;border-radius:0;transition:transform .12s} .ds-btn-primary:hover{transform:translateY(-1px)} .ds-btn-primary:focus-visible{outline:3px solid #e6ff3a;outline-offset:3px} @media (prefers-reduced-motion:reduce){.ds-btn-primary{transition:none}}"
+    },
+    {
+      "name": "Dark Button",
+      "kind": "button",
+      "refersTo": "button-dark",
+      "description": "Ink fill with neon label; the action on neon and paper surfaces.",
+      "html": "<a class=\"ds-btn-dark\" href=\"#\">Get your ticket</a>",
+      "css": ".ds-btn-dark{display:inline-flex;align-items:center;justify-content:center;height:56px;padding:0 24px;background:#0b0c0e;color:#e6ff3a;font-family:\"Bricolage Grotesque\",sans-serif;font-weight:800;font-size:17px;text-decoration:none;border-radius:0;transition:transform .12s} .ds-btn-dark:hover{transform:translateY(-1px)} .ds-btn-dark:focus-visible{outline:3px solid #0b0c0e;outline-offset:3px} @media (prefers-reduced-motion:reduce){.ds-btn-dark{transition:none}}"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Transparent with a 1.5px inset ring; secondary action beside a dark button.",
+      "html": "<div style=\"background:#f3f3ef;padding:16px\"><a class=\"ds-btn-ghost\" href=\"#\">Stay details</a></div>",
+      "css": ".ds-btn-ghost{display:inline-flex;align-items:center;justify-content:center;height:56px;padding:0 24px;background:transparent;color:#0b0c0e;box-shadow:inset 0 0 0 1.5px currentColor;font-family:\"Bricolage Grotesque\",sans-serif;font-weight:800;font-size:17px;text-decoration:none;border-radius:0;transition:transform .12s} .ds-btn-ghost:hover{transform:translateY(-1px)} .ds-btn-ghost:focus-visible{outline:3px solid #0b0c0e;outline-offset:3px} @media (prefers-reduced-motion:reduce){.ds-btn-ghost{transition:none}}"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "White field on paper, 2px corners, ink stroke and neon ring on focus.",
+      "html": "<div class=\"ds-field\"><label for=\"ds-n1\">Full name</label><input id=\"ds-n1\" placeholder=\"As it should read on your ticket\"><p>Your Ticket shows this name.</p></div>",
+      "css": ".ds-field{background:#f3f3ef;padding:16px;color:#0b0c0e;font-family:\"Bricolage Grotesque\",sans-serif;} .ds-field label{display:block;font-size:13px;font-weight:600;margin-bottom:8px} .ds-field input{width:100%;box-sizing:border-box;height:56px;padding:0 16px;font:400 17px \"Bricolage Grotesque\",sans-serif;color:#0b0c0e;background:#fff;border:1px solid rgba(11,12,14,.2);border-radius:2px;transition:border-color .15s,box-shadow .15s} .ds-field input::placeholder{color:#6b6e73} .ds-field input:hover{border-color:rgba(11,12,14,.4)} .ds-field input:focus{outline:none;border-color:#0b0c0e;box-shadow:0 0 0 4px #e6ff3a} .ds-field p{margin:8px 0 0;font-size:13px;color:#5d6066} @media (prefers-reduced-motion:reduce){.ds-field input{transition:none}}"
+    },
+    {
+      "name": "Nav Pill",
+      "kind": "nav",
+      "refersTo": "nav-pill",
+      "description": "Floating liquid-glass navigation with solid fallbacks; the only rounded container.",
+      "html": "<div class=\"ds-nav-stage\"><nav class=\"ds-nav\"><a class=\"ds-nav-w\" href=\"#\">Fit Africa Fest</a><ul><li><a href=\"#\">Programme</a></li><li><a href=\"#\">Stay</a></li><li><a href=\"#\">Partners</a></li><li><a href=\"#\">FAQ</a></li></ul><a class=\"ds-nav-c\" href=\"#\">Get your ticket</a></nav></div>",
+      "css": ".ds-nav-stage{background:linear-gradient(90deg,#3a3b3f,#7a6a52);padding:24px} .ds-nav{display:flex;align-items:center;justify-content:space-between;gap:28px;padding:9px 9px 9px 22px;border-radius:18px;color:#fff;font-family:\"Bricolage Grotesque\",sans-serif;background:rgba(18,19,22,.8);-webkit-backdrop-filter:blur(22px) saturate(170%);backdrop-filter:blur(22px) saturate(170%);border:1px solid rgba(255,255,255,.14);box-shadow:inset 0 1px 0 rgba(255,255,255,.22),inset 0 -1px 0 rgba(255,255,255,.06),0 10px 30px rgba(0,0,0,.28);} .ds-nav-w{font-family:Anton,Impact,sans-serif;font-weight:400;text-transform:uppercase;font-size:17px;letter-spacing:.03em;color:#fff;text-decoration:none} .ds-nav ul{display:flex;list-style:none;margin:0;padding:0;gap:26px;font-weight:600;font-size:15px} .ds-nav ul a{color:#fff;text-decoration:none;opacity:.92} .ds-nav ul a:hover{opacity:1;text-decoration:underline;text-underline-offset:4px} .ds-nav a:focus-visible{outline:3px solid #e6ff3a;outline-offset:3px} .ds-nav-c{background:#e6ff3a;color:#0b0c0e;padding:10px 16px;border-radius:11px;font-weight:800;font-size:14px;text-decoration:none} @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.ds-nav{background:rgba(18,19,22,.94)}} @media (prefers-reduced-transparency:reduce){.ds-nav{background:rgba(18,19,22,.96);backdrop-filter:none;-webkit-backdrop-filter:none}}"
+    },
+    {
+      "name": "Phone Action Bar",
+      "kind": "custom",
+      "refersTo": "action-bar",
+      "description": "Fixed liquid-glass bar on phones carrying the Anton price and the neon action; 80% tint over photos and ink.",
+      "html": "<div class=\"ds-bar-stage\"><div class=\"ds-bar\"><div class=\"ds-bar-p\">₦50,000<small>You + your Plus-One</small></div><a class=\"ds-bar-b\" href=\"#\">Get your ticket</a></div></div>",
+      "css": ".ds-bar-stage{background:#0b0c0e;padding:16px;max-width:390px} .ds-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 10px 10px 16px;border-radius:18px;color:#fff;font-family:\"Bricolage Grotesque\",sans-serif;background:rgba(18,19,22,.8);-webkit-backdrop-filter:blur(22px) saturate(170%);backdrop-filter:blur(22px) saturate(170%);border:1px solid rgba(255,255,255,.14);box-shadow:inset 0 1px 0 rgba(255,255,255,.22),inset 0 -1px 0 rgba(255,255,255,.06),0 10px 30px rgba(0,0,0,.28);} .ds-bar-p{font-family:Anton,Impact,sans-serif;font-weight:400;text-transform:uppercase;font-size:24px;line-height:1} .ds-bar-p small{display:block;font:800 11px \"Bricolage Grotesque\",sans-serif;letter-spacing:.08em;text-transform:none;color:#c9cbcf;margin-top:4px} .ds-bar-b{display:inline-flex;align-items:center;height:48px;padding:0 24px;border-radius:12px;background:#e6ff3a;color:#0b0c0e;font-weight:800;font-size:16px;text-decoration:none;white-space:nowrap} .ds-bar-b:focus-visible{outline:3px solid #e6ff3a;outline-offset:3px} @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.ds-bar{background:rgba(18,19,22,.94)}} @media (prefers-reduced-transparency:reduce){.ds-bar{background:rgba(18,19,22,.96);backdrop-filter:none;-webkit-backdrop-filter:none}}"
+    },
+    {
+      "name": "Phone Action Bar on Light",
+      "kind": "custom",
+      "refersTo": "action-bar-on-light",
+      "description": "The same floating bar over light paper (Register's Pay bar): 80% tint so white text keeps AA.",
+      "html": "<div class=\"ds-barl-stage\"><div class=\"ds-barl\"><div class=\"ds-barl-p\">₦50,000<small>You + your Plus-One</small></div><button class=\"ds-barl-b\">Pay ₦50,000</button></div></div>",
+      "css": ".ds-barl-stage{background:#f3f3ef;padding:16px;max-width:390px} .ds-barl{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 12px 12px 16px;border-radius:18px;color:#fff;font-family:\"Bricolage Grotesque\",sans-serif;background:rgba(14,15,18,.8);-webkit-backdrop-filter:blur(22px) saturate(170%);backdrop-filter:blur(22px) saturate(170%);border:1px solid rgba(255,255,255,.14);box-shadow:inset 0 1px 0 rgba(255,255,255,.22),inset 0 -1px 0 rgba(255,255,255,.06),0 10px 30px rgba(0,0,0,.28);} .ds-barl-p{font-family:Anton,Impact,sans-serif;font-weight:400;text-transform:uppercase;font-size:28px;line-height:1} .ds-barl-p small{display:block;font:500 12px \"Bricolage Grotesque\",sans-serif;text-transform:none;color:#b8bac0;margin-top:3px} .ds-barl-b{height:52px;border-radius:12px;padding:0 24px;background:#e6ff3a;color:#0b0c0e;border:0;font:800 17px \"Bricolage Grotesque\",sans-serif;cursor:pointer} .ds-barl-b:focus-visible{outline:3px solid #e6ff3a;outline-offset:3px} @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.ds-barl{background:rgba(18,19,22,.94)}} @media (prefers-reduced-transparency:reduce){.ds-barl{background:rgba(18,19,22,.96);backdrop-filter:none;-webkit-backdrop-filter:none}}"
+    },
+    {
+      "name": "The Band",
+      "kind": "custom",
+      "refersTo": "band",
+      "description": "Signature Neo City-style neon band: stacked wordmark, vertical venue, FAF-03 with boxed tags, numbered inclusions, countdown, barcode, price and action.",
+      "html": "<div class=\"ds-band\"><div class=\"ds-band-wm\">Fit<br>Africa<br>Fest<small>A fitness festival<br>for Lagos</small></div><div class=\"ds-band-vert\"><b>Delta Continental Hotel &amp; Suites</b><br>Ajao Estate, Lagos</div><div class=\"ds-band-cat\"><span class=\"ds-band-no\">FAF-03</span><div class=\"ds-band-bx\"><span>YEAR 3</span><span>LAGOS</span><span>05.12.26</span></div></div><div class=\"ds-band-list\"><div><i>01</i><span>Morning workouts</span></div><div><i>02</i><span>Poolside party</span></div><div><i>03</i><span>Your Plus-One</span></div><div><i>04</i><span>Rooms at the hotel</span></div></div><div class=\"ds-band-count\"><b>50</b><small>DAYS TO GO</small></div><div class=\"ds-band-buy\"><svg viewBox=\"0 0 120 84\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><rect x=\"0\" y=\"0\" width=\"2\" height=\"84\"/><rect x=\"4\" y=\"0\" width=\"1\" height=\"84\"/><rect x=\"8\" y=\"0\" width=\"1\" height=\"84\"/><rect x=\"10\" y=\"0\" width=\"1\" height=\"84\"/><rect x=\"12\" y=\"0\" width=\"2\" height=\"84\"/><rect x=\"17\" y=\"0\" width=\"1\" height=\"84\"/><rect x=\"21\" y=\"0\" width=\"1\" height=\"84\"/><rect x=\"24\" y=\"0\" width=\"1\" height=\"84\"/><rect x=\"27\" y=\"0\" width=\"3\" height=\"84\"/><rect x=\"32\" y=\"0\" width=\"1\" height=\"84\"/><rect x=\"36\" y=\"0\" width=\"1\" height=\"84\"/><rect x=\"38\" y=\"0\" width=\"1\" height=\"84\"/><rect x=\"42\" y=\"0\" width=\"1\" height=\"84\"/><rect x=\"45\" y=\"0\" width=\"1\" height=\"84\"/><rect x=\"47\" y=\"0\" width=\"1\" height=\"84\"/><rect x=\"50\" y=\"0\" width=\"1\" height=\"84\"/><rect x=\"53\" y=\"0\" width=\"2\" height=\"84\"/><rect x=\"57\" y=\"0\" width=\"1\" height=\"84\"/><rect x=\"60\" y=\"0\" width=\"1\" height=\"84\"/><rect x=\"63\" y=\"0\" width=\"3\" height=\"84\"/><rect x=\"68\" y=\"0\" width=\"1\" height=\"84\"/><rect x=\"71\" y=\"0\" width=\"3\" height=\"84\"/><rect x=\"76\" y=\"0\" width=\"1\" height=\"84\"/><rect x=\"79\" y=\"0\" width=\"1\" height=\"84\"/><rect x=\"82\" y=\"0\" width=\"2\" height=\"84\"/><rect x=\"85\" y=\"0\" width=\"2\" height=\"84\"/><rect x=\"88\" y=\"0\" width=\"2\" height=\"84\"/><rect x=\"92\" y=\"0\" width=\"2\" height=\"84\"/><rect x=\"97\" y=\"0\" width=\"2\" height=\"84\"/><rect x=\"101\" y=\"0\" width=\"3\" height=\"84\"/><rect x=\"107\" y=\"0\" width=\"1\" height=\"84\"/><rect x=\"109\" y=\"0\" width=\"2\" height=\"84\"/><rect x=\"112\" y=\"0\" width=\"2\" height=\"84\"/><rect x=\"117\" y=\"0\" width=\"1\" height=\"84\"/></svg><div class=\"ds-band-price\">₦50,000<small>FOR YOU AND YOUR PLUS-ONE</small></div><a href=\"#\">Get your ticket</a></div></div>",
+      "css": ".ds-band{background:#e6ff3a;color:#0b0c0e;display:grid;grid-template-columns:auto auto auto 1fr auto auto;gap:36px;align-items:stretch;padding:22px 32px;min-height:250px;font-family:\"Bricolage Grotesque\",sans-serif;} .ds-band-wm{font-family:Anton,Impact,sans-serif;font-weight:400;text-transform:uppercase;font-size:64px;line-height:.86} .ds-band-wm small{display:block;font:800 12px \"Bricolage Grotesque\",sans-serif;letter-spacing:.06em;margin-top:12px;line-height:1.3} .ds-band-vert{writing-mode:vertical-rl;transform:rotate(180deg);font-weight:600;font-size:13px;letter-spacing:.04em;line-height:1.5;text-transform:uppercase;max-height:210px} .ds-band-vert b{font-weight:800} .ds-band-cat{display:flex;gap:14px} .ds-band-no{writing-mode:vertical-rl;font-family:Anton,Impact,sans-serif;font-size:40px;line-height:1} .ds-band-bx{display:flex;flex-direction:column;gap:8px;font-weight:800;font-size:12px;letter-spacing:.08em;padding-top:4px} .ds-band-bx span{border:1.5px solid #0b0c0e;padding:3px 7px;text-align:center} .ds-band-list{display:flex;gap:16px;justify-content:center} .ds-band-list div{display:flex;flex-direction:column;align-items:center;gap:6px} .ds-band-list i{font-style:normal;font-weight:800;font-size:13px} .ds-band-list span{writing-mode:vertical-rl;font-weight:800;font-size:16px;letter-spacing:.05em;text-transform:uppercase} .ds-band-count b{display:block;font-family:Anton,Impact,sans-serif;font-weight:400;font-size:88px;line-height:.85} .ds-band-count small{display:block;margin-top:10px;font-weight:800;font-size:13px;letter-spacing:.12em} .ds-band-buy{display:flex;flex-direction:column;justify-content:space-between;align-items:flex-end;min-width:200px} .ds-band-buy svg{width:140px;height:72px;fill:currentColor} .ds-band-price{font-family:Anton,Impact,sans-serif;font-size:40px;line-height:1;text-align:right} .ds-band-price small{display:block;font:800 12px \"Bricolage Grotesque\",sans-serif;letter-spacing:.08em;margin-top:4px} .ds-band-buy a{display:inline-flex;align-items:center;height:56px;padding:0 24px;background:#0b0c0e;color:#e6ff3a;font-weight:800;font-size:17px;text-decoration:none;transition:transform .12s} .ds-band-buy a:hover{transform:translateY(-1px)} .ds-band-buy a:focus-visible{outline:3px solid #0b0c0e;outline-offset:3px} @media (prefers-reduced-motion:reduce){.ds-band-buy a{transition:none}}"
+    },
+    {
+      "name": "Ticket (Guest and Plus-One)",
+      "kind": "card",
+      "refersTo": "ticket-guest",
+      "description": "Solid, flat wristband-shaped Tickets: neon with ink for the Guest, electric blue with white for the Plus-One; perforation with notches cut from the ink page.",
+      "html": "<div class=\"ds-tk-stage\"><article class=\"ds-tk\"><div class=\"ds-tk-main\"><div class=\"ds-tk-kind\">Guest</div><div class=\"ds-tk-who\">Adaeze Okafor<small>Neon wristband</small></div></div><div class=\"ds-tk-perf\" aria-hidden=\"true\"></div><div class=\"ds-tk-code\"><div class=\"ds-tk-qr\"></div><small>7Q2K · 9XFA</small></div></article><article class=\"ds-tk ds-tk-plus\"><div class=\"ds-tk-main\"><div class=\"ds-tk-kind\">Plus-One</div><div class=\"ds-tk-who\">Chidi Okafor<small>Blue wristband</small></div></div><div class=\"ds-tk-perf\" aria-hidden=\"true\"></div><div class=\"ds-tk-code\"><div class=\"ds-tk-qr\"></div><small>3M8D · K2PL</small></div></article></div>",
+      "css": ".ds-tk-stage{background:#0b0c0e;padding:24px;display:grid;gap:24px;max-width:390px} .ds-tk{--c:#e6ff3a;--t:#0b0c0e;background:var(--c);color:var(--t);font-family:\"Bricolage Grotesque\",sans-serif;} .ds-tk-plus{--c:#1f2cff;--t:#fff} .ds-tk-main{padding:24px} .ds-tk-kind{font-family:Anton,Impact,sans-serif;font-weight:400;text-transform:uppercase;font-size:56px;line-height:.85} .ds-tk-who{margin-top:16px;font-weight:800;font-size:22px;line-height:1.15} .ds-tk-who small{display:block;font-weight:600;font-size:12px;letter-spacing:.12em;text-transform:uppercase;opacity:.9;margin-top:6px} .ds-tk-perf{position:relative;height:24px} .ds-tk-perf:before{content:\"\";position:absolute;left:20px;right:20px;top:11px;border-top:2px dashed currentColor;opacity:.35} .ds-tk-perf:after{content:\"\";position:absolute;inset:0;background:radial-gradient(circle at 0 50%,#0b0c0e 11px,transparent 12px),radial-gradient(circle at 100% 50%,#0b0c0e 11px,transparent 12px)} .ds-tk-code{padding:24px;display:flex;flex-direction:column;align-items:center;gap:12px} .ds-tk-qr{width:160px;height:160px;background:#fff;box-sizing:border-box;border:14px solid #fff;background-image:repeating-conic-gradient(#0b0c0e 0 25%,#fff 0 50%);background-size:24px 24px;background-clip:content-box} .ds-tk-code small{font-size:12px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;opacity:.9;font-variant-numeric:tabular-nums}"
+    },
+    {
+      "name": "Wristbands (print)",
+      "kind": "custom",
+      "refersTo": "wristband-guest",
+      "description": "Printed strips of Tickets: the mark at the band's height, the band's half of the brand line in Anton, a leaning perforation and a Bricolage 800 stub tag; white with ink for The Sweat, neon with ink for Guests and blue with white for Plus-Ones at The Rave; the white and neon bands stacked read the brand line. Approximation: the print files draw the real mark from scripts/wristbands.mjs.",
+      "html": "<div class=\"ds-wb-stage\"><div class=\"ds-wb\"><span class=\"ds-wb-mark\">FAF</span><span class=\"ds-wb-line\">Sweat by day</span><span class=\"ds-wb-perf\" aria-hidden=\"true\"></span><span class=\"ds-wb-tag\">The Sweat · Workout<br>05.12.26 · 06:00–11:00</span></div><div class=\"ds-wb ds-wb-guest\"><span class=\"ds-wb-mark\">FAF</span><span class=\"ds-wb-line\">Rave by night</span><span class=\"ds-wb-perf\" aria-hidden=\"true\"></span><span class=\"ds-wb-tag\">The Rave · Guest<br>05.12.26 · From 8PM</span></div><div class=\"ds-wb ds-wb-plus\" style=\"margin-top:24px\"><span class=\"ds-wb-mark\">FAF</span><span class=\"ds-wb-line\">Rave by night</span><span class=\"ds-wb-perf\" aria-hidden=\"true\"></span><span class=\"ds-wb-tag\">The Rave · Plus-One<br>05.12.26 · From 8PM</span></div></div>",
+      "css": ".ds-wb-stage{background:#0b0c0e;padding:24px;display:grid;gap:0;max-width:720px;overflow:hidden} .ds-wb{--c:#fff;--t:#0b0c0e;background:var(--c);color:var(--t);height:80px;display:flex;align-items:center;gap:24px;padding:0 0 0 48px;white-space:nowrap} .ds-wb-guest{--c:#e6ff3a;--t:#0b0c0e} .ds-wb-plus{--c:#1f2cff;--t:#fff} .ds-wb-mark{font-family:Anton,Impact,sans-serif;font-size:52px;line-height:1;padding:2px 10px;background:var(--t);color:var(--c);transform:skewX(-21.7deg)} .ds-wb-line{font-family:Anton,Impact,sans-serif;font-weight:400;text-transform:uppercase;font-size:44px;line-height:1;letter-spacing:.03em} .ds-wb-perf{width:3px;height:64px;background:repeating-linear-gradient(var(--t) 0 8px,transparent 8px 13px);transform:skewX(-21.7deg)} .ds-wb-tag{font-family:\"Bricolage Grotesque\",sans-serif;font-weight:800;font-size:10px;line-height:1.9;letter-spacing:.12em;text-transform:uppercase}"
+    },
+    {
+      "name": "Switch Row",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Form toggle: grey capsule off, ink on with a neon knob.",
+      "html": "<label class=\"ds-sr\"><span><b>I'm bringing someone</b><small>Included in your ₦50,000.</small></span><input type=\"checkbox\" checked><span class=\"ds-track\"></span></label>",
+      "css": ".ds-sr{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:16px;background:#f3f3ef;color:#0b0c0e;cursor:pointer;font-family:\"Bricolage Grotesque\",sans-serif;} .ds-sr b{display:block;font-size:17px;font-weight:600} .ds-sr small{display:block;font-size:14px;color:#5d6066;margin-top:2px} .ds-sr input{position:absolute;opacity:0;width:1px;height:1px} .ds-track{flex:none;width:52px;height:30px;border-radius:15px;background:#d4d5d0;position:relative;transition:background .2s} .ds-track:after{content:\"\";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:transform .22s cubic-bezier(.2,.8,.2,1)} .ds-sr input:checked+.ds-track{background:#0b0c0e} .ds-sr input:checked+.ds-track:after{transform:translateX(22px);background:#e6ff3a} .ds-sr input:focus-visible+.ds-track{outline:3px solid #0b0c0e;outline-offset:3px} @media (prefers-reduced-motion:reduce){.ds-track,.ds-track:after{transition:none}}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Day-and-Night Wristband",
+    "overview": "Fit Africa Fest is the whole day on one screen: morning sweat in black and white, a poolside night in full colour, split on one diagonal and held together by the neon wristband you wear at the gate. The ground is near-black ink; light paper appears only where a visitor settles in to read (the Programme, Stay, Questions and the Register form). Every hard fact (date, venue, catalogue mark, inclusions, countdown, price) lives on a flat neon band laid out in Neo City-style columns, so the facts read like printed festival merchandise rather than a promoter's poster.\n\nDensity is low and confident: tall condensed Anton caps for the few things that must be shouted, Bricolage Grotesque for everything a person reads, fills in or taps. Surfaces are flat and square-edged; the only material effect is liquid glass on controls that float above the page. Motion is one signature opening and functional feedback, nothing ambient.\n\nStock photos in the current build are Unsplash placeholders; real edition night photos and a pre-launch workout shoot replace them, and the day photo always renders in monochrome while the night stays in colour.",
+    "keyCharacteristics": [
+      "Ink ground, paper for calm reading, one neon band carrying the facts.",
+      "Neon is the brand and the Guest; electric blue is the Plus-One and nothing else.",
+      "Anton for display caps and numerals, Bricolage Grotesque for every fact, form and button.",
+      "Day (monochrome) and night (colour) photographs meet on a diagonal with no seam line.",
+      "Square, flat content; liquid glass only on floating controls.",
+      "One signature opening motion plus functional micro-interactions, all off under reduced motion."
+    ],
+    "rules": [
+      {
+        "name": "The Wristband Colour Rule",
+        "body": "Neon means the brand and the Guest; electric blue means the Plus-One; no other hue enters the interface.",
+        "section": "colors"
+      },
+      {
+        "name": "The Ink-On-Neon Rule",
+        "body": "Every neon surface carries ink text, and every blue surface carries white text; neon text appears only on ink.",
+        "section": "colors"
+      },
+      {
+        "name": "The Paper Is For Reading Rule",
+        "body": "Paper sections are where the visitor slows down to read or fill in a form; the hero, the night and the final call stay on ink.",
+        "section": "colors"
+      },
+      {
+        "name": "The Caps Are Anton Rule",
+        "body": "Anton is always uppercase and only for display lines, Ticket kinds, prices, the countdown and the catalogue mark; it never sets a sentence a person has to read.",
+        "section": "typography"
+      },
+      {
+        "name": "The Bricolage Speaks Rule",
+        "body": "Every fact, form field, label and button is Bricolage Grotesque; buttons are 800 weight, sentence case, and the primary action always reads \"Get your ticket\".",
+        "section": "typography"
+      },
+      {
+        "name": "The Diagonal Rule",
+        "body": "Day and night meet on one diagonal, leaning so the day panel is wider at the top; the two clip paths overlap by a fraction so no seam line, gap or stroke ever shows.",
+        "section": "layout"
+      },
+      {
+        "name": "The Glass Floats Rule",
+        "body": "Liquid glass is reserved for fixed controls floating over content (nav pill, phone action bars) and always ships its solid fallback; it never touches a section, a card or a Ticket.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Glass Reads On Its Ground Rule",
+        "body": "Glass over photos and ink uses the 55% tint; glass over light paper uses the 80% tint so white text stays at AA contrast whatever scrolls beneath.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Flat Ticket Rule",
+        "body": "Tickets, the band and all content stay solid and flat: no shadow, no blur, no gradient.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Square Content Rule",
+        "body": "If it scrolls with the page it has square corners; radius above 2px belongs to floating controls and switches only.",
+        "section": "shapes"
+      }
+    ],
+    "dos": [
+      "**Do** put every hard fact (date, venue, FAF-03, inclusions, countdown, price) on the neon band in its column order.",
+      "**Do** set neon surfaces with ink text and blue surfaces with white text.",
+      "**Do** keep the day photograph monochrome and the night photograph in full colour, meeting on one diagonal with no seam.",
+      "**Do** use Anton only in uppercase for display lines, Ticket kinds, prices, the countdown and FAF-03; use Bricolage Grotesque for everything else.",
+      "**Do** label the primary action \"Get your ticket\" everywhere.",
+      "**Do** give every liquid-glass control its solid fallback for unsupported blur and for `prefers-reduced-transparency`, and use the 80% tint when the control floats over paper.",
+      "**Do** switch off every animation and transition under `prefers-reduced-motion`.",
+      "**Do** change a wristband or its share posts in `scripts/wristbands.mjs` and run `npm run wristbands`; keep the slider's 10mm and the Tyvek tab's 40mm clear.",
+      "**Do** replace placeholder stock photos with real edition night photos and the pre-launch workout shoot, and never present stock as past attendees."
+    ],
+    "donts": [
+      "**Don't** use electric blue for anything except the Plus-One.",
+      "**Don't** put liquid glass, blur, shadows or gradients on Tickets, the band or content sections.",
+      "**Don't** draw a line, stroke or gap along the day and night diagonal.",
+      "**Don't** use marquees or scroll-triggered fade-ins; the only entrance is the signature opening.",
+      "**Don't** add decorative gradients, blobs, pill badges or emoji icons.",
+      "**Don't** round content corners; radius above 2px belongs to floating controls and switches.",
+      "**Don't** set sentences, form labels or buttons in Anton.",
+      "**Don't** edit files in `brand/wristbands/` by hand or print anything personal on a wristband."
+    ]
+  }
+}

@@ -1,0 +1,66 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../layouts/Staff.astro";
+import { afterEdit, field } from "../../lib/content/admin";
+import { loadStay, setStayDetails, STAY_LIMITS } from "../../lib/stay";
+import "../../styles/admin-content.css";
+
+export const prerender = false;
+
+const me = Astro.locals.staff;
+if (!me) return Astro.redirect("/signin", 303);
+
+const MESSAGES: Record<string, string> = {
+	"saved-ok": "Saved. The Accommodation page shows it within a minute.",
+	"invalid-directions": `Keep the directions to ${STAY_LIMITS.directions} characters.`,
+	"invalid-earlyCheckin": `Keep the early check-in text to ${STAY_LIMITS.earlyCheckin} characters.`,
+};
+
+let code = Astro.url.searchParams.get("m") ?? "";
+let kept: { directions: string | null; earlyCheckin: string | null } | null = null;
+
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	const input = { directions: field(form, "directions"), earlyCheckin: field(form, "earlyCheckin") };
+	const result = await setStayDetails(env.DB, input, me.id, Date.now());
+	if (result.ok) {
+		await afterEdit(Astro.url.origin);
+		return Astro.redirect("/admin/stay?m=saved-ok", 303);
+	}
+	code = `invalid-${result.field}`;
+	kept = input;
+	Astro.response.status = 422;
+}
+
+const stay = await loadStay(env.DB);
+const shown = kept ?? stay;
+const message = MESSAGES[code];
+---
+
+<Staff title="Accommodation">
+	<h1>Accommodation</h1>
+	<p class="muted">
+		The Accommodation page always shows the venue, its address and the map link. The room offer comes from the room price, Room Block
+		and Room Cut-off on the Settings page. Leave Early check-in empty to hide it.
+	</p>
+	{
+		message && (
+			<p class="notice" data-kind={code === "saved-ok" ? "ok" : "error"} role="status">
+				{message}
+			</p>
+		)
+	}
+	<form method="post" class="stack">
+		<label>
+			Directions
+			<span class="hint">How to reach the venue. Leave a blank line to start a new paragraph. Optional: left empty, Stay shows only the address and the Google Maps link.</span>
+			<textarea name="directions" maxlength={STAY_LIMITS.directions}>{shown.directions ?? ""}</textarea>
+		</label>
+		<label>
+			Early check-in
+			<span class="hint">Only once the hotel has confirmed it. Empty hides it from the Accommodation page.</span>
+			<textarea name="earlyCheckin" maxlength={STAY_LIMITS.earlyCheckin}>{shown.earlyCheckin ?? ""}</textarea>
+		</label>
+		<button type="submit" class="button">Save</button>
+	</form>
+</Staff>

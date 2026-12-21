@@ -1,0 +1,432 @@
+---
+import { env } from "cloudflare:workers";
+import RoomLater from "../../../components/staff/RoomLater.astro";
+import Staff from "../../../layouts/Staff.astro";
+import { linkOrigin } from "../../../lib/auth/link-origin";
+import { lagosTime } from "../../../lib/lagos-time";
+import { forbidden, saleNotFound } from "../../../lib/auth/refusals";
+import { naira } from "../../../lib/money";
+import { DAY_MS, utcDayStart } from "../../../lib/email/quota";
+import { paystackFrom } from "../../../lib/online/paystack";
+import { resendTicketEmail, ticketEmailStatus, type TicketEmailStatus } from "../../../lib/outbox/email";
+import { ticketWhatsappStatus, type WhatsappStatus } from "../../../lib/outbox/whatsapp";
+import { whatsappFrom } from "../../../lib/whatsapp/cloud-api";
+import { pendingRoomLink, recordRoomSale, startRoomPayment } from "../../../lib/rooms/later";
+import { roomAvailability } from "../../../lib/rooms/rooms";
+import { saleFor } from "../../../lib/sales/assisted-sale";
+import { paidByWords, saleSummary } from "../../../lib/sales/sale-words";
+import { ticketMessage, ticketUrl, whatsappShareLink } from "../../../lib/sales/whatsapp";
+
+export const prerender = false;
+
+const staff = Astro.locals.staff;
+if (!staff) return Astro.redirect("/signin", 303);
+
+// A Rep sees only their own sales; anything else is simply not there.
+const sale = await saleFor(env.DB, Astro.params.id ?? "", staff);
+if (sale === null || sale.ticketCode === null) return saleNotFound();
+// An Admin cancelled it for a refund: its Tickets no longer work, so nothing
+// here sends, resends or adds to them. Only the facts and the cancellation show.
+const cancellation = sale.cancellation;
+if (cancellation !== null && Astro.request.method === "POST") return saleNotFound();
+
+const origin = linkOrigin(env.SITE_URL, Astro.url);
+const link = ticketUrl(origin, sale.ticketCode);
+// A Committee Guest's Ticket goes to the committee member, who is greeted, until it is given to the guest by name.
+const greet = sale.committee !== null && sale.guestName.startsWith(`${sale.committee}'s Guest `) ? sale.committee : sale.guestName;
+const whatsapp = whatsappShareLink(sale.guestPhone, ticketMessage(greet, link));
+// Each person gets their own Ticket on their own phone.
+const plusOne = sale.plusOne && {
+	...sale.plusOne,
+	link: ticketUrl(origin, sale.plusOne.ticketCode),
+	whatsapp:
+		sale.plusOne.phone &&
+		whatsappShareLink(sale.plusOne.phone, ticketMessage(sale.plusOne.name, ticketUrl(origin, sale.plusOne.ticketCode))),
+};
+const paidBy = paidByWords(sale);
+// Record sale lands here with `?recorded=1`; any other visit (a reload of a link, an Admin) gets the plain facts.
+const summary = saleSummary(sale, { justRecorded: Astro.url.searchParams.get("recorded") === "1" && sale.repId === staff.id });
+
+// Resend: the email goes back through the outbox, so it waits for the quota.
+const tickets = [
+	{ who: "Guest", name: sale.guestName, code: sale.ticketCode, email: sale.guestEmail },
+	...(sale.plusOne ? [{ who: "Plus-One", ...sale.plusOne, code: sale.plusOne.ticketCode }] : []),
+];
+// Adding a room later (#11): a Paystack link (an Admin, or the Rep who sold it), or the room paid to the seller.
+const paystack = paystackFrom(env);
+const canLink = paystack !== null && (staff.role === "admin" || sale.repId === staff.id);
+const canSell = sale.channel === "assisted" && sale.repId === staff.id;
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	const action = String(form.get("action") ?? "");
+	if (action === "room-link" || action === "room-sale") {
+		const now = Date.now();
+		const result =
+			action === "room-link"
+				? paystack === null
+					? ({ ok: false, reason: "unavailable" } as const)
+					: await startRoomPayment(env.DB, paystack, sale.registrationId, staff, origin, now)
+				: await recordRoomSale(
+						env.DB,
+						sale.registrationId,
+						{ payment: String(form.get("payment") ?? "") as "cash", note: String(form.get("note") ?? "") },
+						staff,
+						now,
+					);
+		if (!result.ok && (result.reason === "forbidden" || result.reason === "not-found")) {
+			return forbidden();
+		}
+		const outcome = result.ok ? (action === "room-link" ? "link-made" : "sold") : result.reason;
+		return Astro.redirect(`${Astro.url.pathname}?room=${outcome}#room-later`, 303);
+	}
+	const code = String(form.get("ticket") ?? "");
+	if (!tickets.some((t) => t.code === code)) return saleNotFound();
+	const outcome = await resendTicketEmail(env.DB, code, staff, Date.now());
+	return Astro.redirect(`${Astro.url.pathname}?email=${outcome}`, 303);
+}
+const NOTICES: Record<string, string> = {
+	queued: "Ticket email queued. It goes out within a few minutes, or after 01:00 if today's emails are used up.",
+	"already-queued": "That Ticket's email is already waiting to go out.",
+	"no-email": "That Ticket has no email address. Send it on WhatsApp.",
+};
+const notice = NOTICES[Astro.url.searchParams.get("email") ?? ""];
+
+const now = Date.now();
+const statusText = (status: TicketEmailStatus) => {
+	if (status === null) return "No email yet";
+	if (status.state === "sent") return "Email sent";
+	if (status.state === "failed") return "Email not sent. Resend it, or send the Ticket on WhatsApp.";
+	return status.sendAfter >= utcDayStart(now) + DAY_MS
+		? "Waiting: today's emails are used up, so it goes after 01:00"
+		: "Email queued";
+};
+const rooms = await roomAvailability(env.DB, now);
+const pending = sale.room ? null : await pendingRoomLink(env.DB, sale.registrationId);
+const roomOutcome = Astro.url.searchParams.get("room");
+// The official WhatsApp message (#16), separate from the Rep's own Send on WhatsApp.
+const whatsappOn = whatsappFrom(env) !== null;
+const whatsappText = (status: WhatsappStatus) => {
+	if (status === null) return "No message: no phone number";
+	if (status.state === "waiting") {
+		if (!whatsappOn) return "Waiting: WhatsApp is not set up yet";
+		return status.held ? "Waiting for Meta to approve the message" : "Queued";
+	}
+	if (status.state === "failed") {
+		return status.reason?.startsWith("131026")
+			? "Not delivered: this number is not on WhatsApp. Send the Ticket another way."
+			: "Not delivered. Send the Ticket with Send on WhatsApp.";
+	}
+	return { sent: "Sent", delivered: "Delivered", read: "Read" }[status.state];
+};
+const messaged = await Promise.all(
+	tickets.map(async (t) => ({ ...t, status: whatsappText(await ticketWhatsappStatus(env.DB, t.code)) })),
+);
+const emailed = await Promise.all(
+	tickets
+		.filter((t) => t.email)
+		.map(async (t) => ({ ...t, status: statusText(await ticketEmailStatus(env.DB, t.code)) })),
+);
+---
+
+<Staff title={sale.guestName}>
+	<h1>{sale.guestName}</h1>
+	{
+		cancellation ? (
+			<p class="notice" data-kind="error" role="status" data-testid="sale-cancelled">
+				Cancelled for a refund on {lagosTime(cancellation.at)} by {cancellation.byName}: {cancellation.note.replace(/[.!?]$/, "")}.{" "}
+				{plusOne ? "Both Tickets no longer work" : "The Ticket no longer works"}, and the finance lead returns the money.
+				{sale.channel === "assisted" && " What the Rep collected stays in what they owe."}
+			</p>
+		) : (
+			<p class="muted" data-testid="sale-summary">
+				{summary} {plusOne ? "Send the Guest and the Plus-One their own Tickets." : "Send the Guest their Ticket."}
+			</p>
+		)
+	}
+
+	{
+		!cancellation && !plusOne && (
+			<div class="actions">
+				<a class="button" href={whatsapp} target="_blank" rel="noopener noreferrer">
+					Send on WhatsApp
+				</a>
+				<a class="link" href={link} target="_blank" rel="noopener noreferrer">
+					Open Ticket
+				</a>
+			</div>
+		)
+	}
+
+	{
+		/* Two Tickets: one region each, so every button says whose Ticket it sends. */
+		!cancellation && plusOne && (
+			<section class="ticket" aria-labelledby="guest-ticket">
+				<h2 id="guest-ticket">Guest: {sale.guestName}</h2>
+				<div class="actions">
+					<a class="button" href={whatsapp} target="_blank" rel="noopener noreferrer">
+						Send on WhatsApp<span class="visually-hidden"> to {sale.guestName}</span>
+					</a>
+					<a class="link" href={link} target="_blank" rel="noopener noreferrer">
+						Open Ticket<span class="visually-hidden"> for {sale.guestName}</span>
+					</a>
+				</div>
+			</section>
+		)
+	}
+
+	{
+		!cancellation && plusOne && (
+			<section class="ticket" aria-labelledby="plus-one-ticket">
+				<h2 id="plus-one-ticket">Plus-One: {plusOne.name}</h2>
+				<div class="actions">
+					{plusOne.whatsapp && (
+						<a class="button" href={plusOne.whatsapp} target="_blank" rel="noopener noreferrer">
+							Send on WhatsApp<span class="visually-hidden"> to {plusOne.name}</span>
+						</a>
+					)}
+					<a class="link" href={plusOne.link} target="_blank" rel="noopener noreferrer">
+						Open Ticket<span class="visually-hidden"> for {plusOne.name}</span>
+					</a>
+				</div>
+			</section>
+		)
+	}
+
+	{
+		!cancellation && emailed.length > 0 && (
+			<section class="emails" aria-labelledby="ticket-emails">
+				<h2 id="ticket-emails">Ticket {emailed.length > 1 ? "emails" : "email"}</h2>
+				{notice && (
+					<p class="notice" role="status">
+						{notice}
+					</p>
+				)}
+				<ul>
+					{emailed.map((t) => (
+						<li>
+							<span>
+								{emailed.length > 1 && `${t.who}: `}
+								{t.status}
+							</span>
+							<form method="post">
+								<input type="hidden" name="ticket" value={t.code} />
+								<button class="link" type="submit">
+									Resend email<span class="visually-hidden"> to {t.name}</span>
+								</button>
+							</form>
+						</li>
+					))}
+				</ul>
+			</section>
+		)
+	}
+
+	{
+		!cancellation && (
+			<section class="emails" aria-labelledby="ticket-whatsapp">
+				<h2 id="ticket-whatsapp">Official WhatsApp {messaged.length > 1 ? "messages" : "message"}</h2>
+				<ul data-testid="whatsapp-status">
+					{messaged.map((t) => (
+						<li>
+							<span>
+								{messaged.length > 1 && `${t.who}: `}
+								{t.status}
+							</span>
+						</li>
+					))}
+				</ul>
+			</section>
+		)
+	}
+
+	{
+		// A Committee Guest gets no room (ADR 0008).
+		!cancellation && !sale.committee && (
+			<RoomLater
+				guest={{ name: sale.guestName, phone: sale.guestPhone }}
+				attached={sale.room}
+				rooms={rooms}
+				pending={pending}
+				canLink={canLink}
+				canSell={canSell}
+				outcome={roomOutcome}
+			/>
+		)
+	}
+
+	<dl class="facts">
+		<div>
+			<dt>Guest</dt>
+			<dd>{sale.guestName}</dd>
+		</div>
+		<div>
+			<dt>Phone</dt>
+			<dd>+{sale.guestPhone}</dd>
+		</div>
+		{
+			sale.guestEmail && (
+				<div>
+					<dt>Email</dt>
+					<dd>{sale.guestEmail}</dd>
+				</div>
+			)
+		}
+		<div>
+			<dt>Paid by</dt>
+			<dd>{paidBy}, {naira(sale.amountKobo)}</dd>
+		</div>
+		{
+			sale.note && (
+				<div>
+					<dt>Payment note</dt>
+					<dd>{sale.note}</dd>
+				</div>
+			)
+		}
+		<div>
+			<dt>Mailing List</dt>
+			<dd>{sale.mailingList ? "Yes" : "No"}</dd>
+		</div>
+		<div>
+			<dt>Accommodation</dt>
+			<dd>{sale.room ? "A room, night of Saturday 5 December" : "No room"}</dd>
+		</div>
+		{
+			!cancellation && (
+				<div>
+					<dt>Ticket link</dt>
+					<dd class="url">{link}</dd>
+				</div>
+			)
+		}
+		{
+			plusOne && (
+				<>
+					<div>
+						<dt>Plus-One</dt>
+						<dd>{plusOne.name}</dd>
+					</div>
+					{plusOne.phone && (
+						<div>
+							<dt>Plus-One's phone</dt>
+							<dd>+{plusOne.phone}</dd>
+						</div>
+					)}
+					{plusOne.email && (
+						<div>
+							<dt>Plus-One's email</dt>
+							<dd>{plusOne.email}</dd>
+						</div>
+					)}
+					{!cancellation && (
+						<div>
+							<dt>Plus-One's Ticket link</dt>
+							<dd class="url">{plusOne.link}</dd>
+						</div>
+					)}
+				</>
+			)
+		}
+	</dl>
+
+	<p><a href="/rep">Record another sale</a> · <a href="/rep/sales">Your sales</a></p>
+</Staff>
+
+<style>
+	.ticket {
+		margin: var(--space-5) 0;
+	}
+
+	.ticket h2 {
+		margin: 0;
+		font-size: var(--text-body);
+		font-weight: var(--weight-semibold);
+		overflow-wrap: anywhere;
+	}
+
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-4);
+		margin: var(--space-5) 0;
+	}
+
+	.ticket .actions {
+		margin: var(--space-3) 0 0;
+	}
+
+	.visually-hidden {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+
+	.emails {
+		margin: var(--space-5) 0;
+	}
+
+	.emails h2 {
+		margin: 0 0 var(--space-3);
+		font-size: var(--text-body);
+		font-weight: var(--weight-semibold);
+	}
+
+	.emails ul {
+		display: grid;
+		gap: var(--space-2);
+		margin: var(--space-3) 0 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	.emails li {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+	}
+
+	.emails form {
+		margin: 0;
+	}
+
+	.actions .button {
+		display: inline-flex;
+		align-items: center;
+		color: var(--color-ink);
+		text-decoration: none;
+	}
+
+	.actions .link {
+		display: inline-flex;
+		align-items: center;
+	}
+
+	.facts {
+		display: grid;
+		gap: var(--space-3);
+		margin: 0 0 var(--space-6);
+	}
+
+	.facts dt {
+		font-size: var(--text-label);
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+		color: var(--color-muted-on-ink);
+	}
+
+	.facts dd {
+		margin: 0;
+		font-weight: var(--weight-semibold);
+	}
+
+	.url {
+		overflow-wrap: anywhere;
+		font-variant-numeric: tabular-nums;
+	}
+</style>

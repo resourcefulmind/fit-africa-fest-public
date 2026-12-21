@@ -1,0 +1,39 @@
+---
+import { isCurrent, MENU, type MenuCounts } from "../../lib/admin/menu";
+
+/** Every Admin page in its group, for the desktop side menu and the phone's More sheet. */
+interface Props {
+	path: string;
+	counts: MenuCounts;
+}
+
+const { path, counts } = Astro.props;
+const COUNT_WORDS: Record<keyof MenuCounts, string> = { refunds: " to refund", enquiries: " new" };
+---
+
+{
+	MENU.map((g) => (
+		<div class="menu-group">
+			{g.group && <p class="menu-head">{g.group}</p>}
+			<ul>
+				{g.items.map((i) => (
+					<li>
+						<a
+							href={i.href}
+							aria-current={isCurrent(i.href, path) ? "page" : undefined}
+							download={i.download}
+							aria-label={i.count && counts[i.count] > 0 ? `${i.label}, ${counts[i.count]}${COUNT_WORDS[i.count]}` : undefined}
+						>
+							<span>{i.label}</span>
+							{i.count && counts[i.count] > 0 && (
+								<span class="menu-count" aria-hidden="true">
+									{counts[i.count]}
+								</span>
+							)}
+						</a>
+					</li>
+				))}
+			</ul>
+		</div>
+	))
+}

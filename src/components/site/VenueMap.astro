@@ -1,0 +1,67 @@
+---
+// The drawn map of the venue, with its pin: decoration beside the address
+// and the Google Maps button, so screen readers skip it.
+import { VENUE } from "../../lib/site";
+---
+
+<div class="map" aria-hidden="true">
+	<svg viewBox="0 0 400 300" preserveAspectRatio="xMidYMid slice">
+		<g class="roads" fill="none" stroke="currentColor" stroke-width="10">
+			<path d="M-20 210 C 80 190, 160 230, 260 170 S 380 120, 430 140"></path>
+			<path d="M120 -20 L 170 320"></path>
+		</g>
+		<g class="streets" fill="none" stroke="currentColor" stroke-width="4">
+			<path d="M-20 90 L 430 60"></path>
+			<path d="M60 320 L 260 -20"></path>
+			<path d="M300 320 L 360 -20"></path>
+			<path d="M-20 260 L 430 280"></path>
+		</g>
+	</svg>
+	<div class="pin"><b>{VENUE.shortName}</b><i></i></div>
+</div>
+
+<style>
+	.map {
+		aspect-ratio: 4 / 3;
+		background: var(--color-card);
+		color: var(--color-line-on-paper);
+		position: relative;
+		overflow: hidden;
+	}
+
+	.map .streets {
+		opacity: 0.6;
+	}
+
+	.map svg {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+	}
+
+	.pin {
+		position: absolute;
+		left: 54%;
+		top: 46%;
+		transform: translate(-50%, -100%);
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+	}
+
+	.pin b {
+		background: var(--color-ink);
+		color: var(--color-neon);
+		font-size: 13px;
+		font-weight: var(--weight-heavy);
+		padding: 7px 11px;
+		white-space: nowrap;
+	}
+
+	.pin i {
+		width: 2px;
+		height: 22px;
+		background: var(--color-ink);
+	}
+</style>

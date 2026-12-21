@@ -1,0 +1,24 @@
+---
+/**
+ * "Invited by Ekorun Run Club": who sent someone to a free sign-up form, from
+ * the `?code=` on a club or group's link (docs/specs/promoter-codes.md). Home
+ * and Register both show it; it never mentions money.
+ */
+interface Props {
+	name: string;
+}
+const { name } = Astro.props;
+---
+
+<p class="invited" data-invite>Invited by {name}</p>
+
+<style>
+	.invited {
+		display: inline-block;
+		margin-bottom: var(--space-4);
+		padding: var(--space-2) var(--space-3);
+		font-weight: var(--weight-semibold);
+		background: var(--color-neon);
+		color: var(--color-ink);
+	}
+</style>

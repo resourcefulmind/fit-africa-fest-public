@@ -1,0 +1,35 @@
+---
+// A WhatsApp button as a ghost button (DESIGN.md: Buttons). It opens the
+// person's own WhatsApp with the message typed in (see `whatsappShareLink`);
+// nothing is sent until they press send, so it needs no WhatsApp account of ours.
+interface Props {
+	href: string;
+	class?: string;
+}
+
+const { href, class: className } = Astro.props;
+---
+
+<a class:list={["wa", className]} href={href} target="_blank" rel="noopener"><slot /></a>
+
+<style>
+	.wa {
+		display: inline-flex;
+		align-items: center;
+		height: 56px;
+		padding: 0 var(--space-5);
+		box-shadow: inset 0 0 0 1.5px currentColor;
+		color: inherit;
+		font-family: var(--font-body);
+		font-weight: var(--weight-heavy);
+		font-size: var(--text-button);
+		line-height: 1;
+		white-space: nowrap;
+		text-decoration: none;
+		transition: transform var(--duration-press);
+	}
+
+	.wa:hover {
+		transform: translateY(-1px);
+	}
+</style>

@@ -1,0 +1,190 @@
+---
+import { env } from "cloudflare:workers";
+import AddToCalendar from "../components/site/AddToCalendar.astro";
+import VenueMap from "../components/site/VenueMap.astro";
+import LinkedText from "../components/site/LinkedText.astro";
+import PageCall from "../components/site/PageCall.astro";
+import { linkOrigin } from "../lib/auth/link-origin";
+import { calendarEvent, programmeSpan } from "../lib/calendar";
+import { PUBLIC_PAGE_CACHE } from "../lib/edge-cache";
+import { naira } from "../lib/money";
+import { VENUE } from "../lib/site";
+import { accommodationOffer, loadStay } from "../lib/stay";
+import Public from "../layouts/Public.astro";
+
+export const prerender = false;
+Astro.response.headers.set("Cache-Control", PUBLIC_PAGE_CACHE);
+
+const [stay, span] = await Promise.all([loadStay(env.DB), programmeSpan(env.DB)]);
+const calendar = calendarEvent(span, linkOrigin(env.SITE_URL, Astro.url));
+const offer = accommodationOffer(stay, Date.now());
+const paragraphs = (text: string | null) => (text ?? "").split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+const directions = paragraphs(stay.directions);
+---
+
+<Public
+	title={`Accommodation · Fit Africa Fest at ${VENUE.shortName}, Lagos`}
+	description={`Fit Africa Fest is at ${VENUE.name}, ${VENUE.area}: how to get there, the map, and a Deluxe Suite for the night of Saturday 5 December.`}
+	shareImage="stay"
+	shareImageAlt={`Stay at ${VENUE.shortName} for Fit Africa Fest, Saturday 5 December 2026`}
+	light
+>
+	<section class="sec page">
+		<div class="wrap">
+			<div class="head"><h1 class="disp">Accommodation</h1></div>
+			<p class="lead">
+				{offer.open
+					? `${VENUE.shortName} is the venue and the hotel, so you can book a Deluxe Suite in the same place as the party, at extra cost.`
+					: `${VENUE.shortName} is the venue and the hotel.`}
+			</p>
+
+			{/* The venue and its directions, with the map beside them. */}
+			<div class="grid">
+				<div class="col">
+					<div class="block" data-venue>
+						<h2 class="label">The venue</h2>
+						<p class="addr">{VENUE.name}<br />{VENUE.street}<br />{VENUE.area}</p>
+						<div class="btns">
+							<a class="btn dark" href={VENUE.mapsUrl} rel="noopener">Open in Google Maps</a>
+							<AddToCalendar event={calendar} icsHref="/fit-africa-fest.ics" />
+						</div>
+					</div>
+
+					{
+						directions.length > 0 && (
+							<div class="block" data-directions>
+								<h2 class="label">Getting there</h2>
+								{directions.map((p) => (
+									<p class="text">
+										<LinkedText text={p} />
+									</p>
+								))}
+							</div>
+						)
+					}
+				</div>
+				<VenueMap />
+			</div>
+
+			<div class="room" data-offer id="room">
+				<h2 class="title">A Deluxe Suite for the night</h2>
+				{offer.price && <p class="price">{offer.price}<small>The suite, on top of your ticket</small></p>}
+				<ul class="lines">
+					{offer.lines.map((line) => <li>{line}</li>)}
+				</ul>
+				{
+					stay.earlyCheckin && (
+						<div class="early" data-early-checkin>
+							<h3 class="label">Early check-in</h3>
+							<p class="text">
+								<LinkedText text={stay.earlyCheckin} />
+							</p>
+						</div>
+					)
+				}
+			</div>
+
+			<PageCall price={naira(stay.priceKobo)} />
+		</div>
+	</section>
+</Public>
+
+<style>
+	.page {
+		padding-top: calc(var(--space-9) + var(--space-7));
+	}
+
+	.grid {
+		display: grid;
+		gap: var(--space-7);
+		margin-top: var(--space-7);
+		border-top: 2px solid var(--color-ink);
+		padding-top: var(--space-6);
+	}
+
+	.col {
+		display: grid;
+		gap: var(--space-7);
+		align-content: start;
+	}
+
+	.label {
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+		color: var(--color-muted-on-paper);
+		margin-bottom: var(--space-3);
+	}
+
+	.addr {
+		font-size: 20px;
+		font-weight: var(--weight-semibold);
+		line-height: 1.4;
+		margin-bottom: var(--space-5);
+	}
+
+	.btns {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-3);
+	}
+
+	.text {
+		max-width: 60ch;
+		white-space: pre-line;
+	}
+
+	.text + .text {
+		margin-top: var(--space-3);
+	}
+
+	.text a {
+		font-weight: var(--weight-semibold);
+		text-underline-offset: 3px;
+		text-decoration-thickness: 1.5px;
+		overflow-wrap: anywhere;
+	}
+
+	.room {
+		margin-top: var(--space-8);
+		border-top: 2px solid var(--color-ink);
+		padding-top: var(--space-6);
+	}
+
+	.title {
+		font-family: var(--font-display);
+		font-weight: var(--weight-regular);
+		font-size: var(--text-title);
+		line-height: 0.95;
+		text-transform: uppercase;
+	}
+
+	.room .price {
+		margin-top: var(--space-4);
+		font-size: 40px;
+	}
+
+	.lines {
+		list-style: none;
+		padding: 0;
+		margin-top: var(--space-5);
+		max-width: 60ch;
+	}
+
+	.lines li {
+		padding: var(--space-3) 0;
+		border-bottom: 1px solid var(--color-line-on-paper);
+	}
+
+	.early {
+		margin-top: var(--space-6);
+	}
+
+	@media (min-width: 900px) {
+		.grid {
+			grid-template-columns: 1fr 1fr;
+			gap: var(--space-9);
+		}
+	}
+</style>

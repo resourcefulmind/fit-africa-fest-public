@@ -1,0 +1,74 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Your tickets · Fit Africa Fest</title>
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,800&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+<style>
+:root{--ink:#0b0c0e;--neon:#e6ff3a;--blue:#1f2cff;--muted:#a9abb1;--s2:8px;--s3:12px;--s4:16px;--s5:24px;--s6:32px;--s7:48px;--s8:64px}
+*{box-sizing:border-box;margin:0}
+body{font-family:"Bricolage Grotesque",sans-serif;background:var(--ink);color:#fff;line-height:1.5}
+::selection{background:var(--neon);color:var(--ink)}
+.top .in{max-width:1080px;margin:0 auto;padding:0 var(--s5);height:60px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid rgba(255,255,255,.12)}
+.wm{font-family:"Anton";font-size:20px;letter-spacing:.02em;text-transform:uppercase}
+.meta{font-size:12px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.meta b{color:var(--neon);font-weight:600}
+.wrap{max-width:1080px;margin:0 auto;padding:var(--s7) var(--s5) var(--s8)}
+h1{font-family:"Anton";font-weight:400;text-transform:uppercase;font-size:clamp(44px,6.4vw,80px);line-height:.9;max-width:12ch}
+.lede{margin-top:var(--s4);color:var(--muted);font-size:17px;max-width:44ch}
+.list{margin-top:var(--s7);display:grid;gap:var(--s6)}
+/* band */
+.band{--c:var(--neon);--t:var(--ink);--bg:var(--ink);background:var(--c);color:var(--t);display:grid;position:relative}
+.band.plus{--c:var(--blue);--t:#fff}
+.main{padding:var(--s5)}
+.kind{font-family:"Anton";font-size:64px;line-height:.85;text-transform:uppercase}
+.who{margin-top:var(--s4);font-weight:800;font-size:24px;line-height:1.15}
+.who small{display:block;font-weight:600;font-size:12px;letter-spacing:.12em;text-transform:uppercase;opacity:.9;margin-top:6px}
+.facts{padding:0 var(--s5) var(--s6);display:grid;grid-template-columns:auto auto;justify-content:start;gap:var(--s3) var(--s6);font-size:14px;line-height:1.4}
+.facts dt{font-size:11px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;opacity:.9}
+.facts dd{font-weight:800;font-size:15px}
+.perf{position:relative}
+.code{padding:var(--s5);display:flex;flex-direction:column;align-items:center;gap:var(--s3)}
+.qr{background:#fff;padding:14px;width:240px;max-width:100%}
+.qr svg{display:block;width:100%;height:auto}
+.code small{font-size:12px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;opacity:.9;font-variant-numeric:tabular-nums}
+.no{position:absolute;top:var(--s5);right:var(--s5);font-family:"Anton";font-size:15px;writing-mode:vertical-rl;line-height:1;opacity:.85}
+.sample{position:absolute;left:var(--s5);bottom:8px;font-size:11px;opacity:.9}
+/* phone: perforation horizontal */
+.perf{height:24px}
+.perf:before{content:"";position:absolute;left:20px;right:20px;top:11px;border-top:2px dashed currentColor;opacity:.35}
+.perf:after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 0 50%,var(--bg) 11px,transparent 12px),radial-gradient(circle at 100% 50%,var(--bg) 11px,transparent 12px)}
+/* desktop: wristband proportions */
+@media(min-width:900px){
+.band{grid-template-columns:1fr 24px 300px;grid-template-areas:"main perf code" "facts perf code";min-height:300px}
+.main{grid-area:main}.perf{grid-area:perf}.code{grid-area:code}.facts{grid-area:facts;padding:0 var(--s6) var(--s6)}
+.main{padding:var(--s6)}
+.perf{height:auto;width:24px}
+.perf:before{left:11px;right:auto;top:20px;bottom:20px;border-top:0;border-left:2px dashed currentColor}
+.perf:after{background:radial-gradient(circle at 50% 0,var(--bg) 11px,transparent 12px),radial-gradient(circle at 50% 100%,var(--bg) 11px,transparent 12px)}
+.code{justify-content:center}
+.no{right:auto;left:calc(100% - 300px - 24px - 34px)}
+}
+.gate{margin-top:var(--s7);display:grid;gap:var(--s4);max-width:640px}
+.gate p{display:flex;gap:var(--s3);color:var(--muted);font-size:15px}
+.gate b{color:#fff;font-weight:600}
+.gate svg{flex:none;margin-top:3px;color:var(--neon)}
+</style></head><body>
+<header class="top"><div class="in"><span class="wm">Fit Africa Fest</span><span class="meta"><b>FAF-03</b> · Sat 05.12.26</span></div></header>
+<main class="wrap">
+<h1>Your band is waiting at the gate</h1>
+<p class="lede">Show these at Delta Continental on Saturday 5 December. Each ticket lets one person in, once.</p>
+<div class="list">
+<article class="band"><div class="main"><div class="kind">Guest</div><div class="who">Adaeze Okafor<small>Neon wristband</small></div></div>
+<div class="perf" aria-hidden="true"></div>
+<div class="code"><div class="qr" id="q1"></div><small>7Q2K · 9XFA</small></div>
+<dl class="facts"><div><dt>Date</dt><dd>Sat 5 Dec 2026</dd></div><div><dt>Venue</dt><dd>Delta Continental, Ajao Estate</dd></div><div><dt>Room</dt><dd>Booked, night of 5 Dec</dd></div><div><dt>Doors</dt><dd>Morning, time to be confirmed</dd></div></dl><span class="no">FAF-03</span><span class="sample">Sample ticket</span></article>
+<article class="band plus"><div class="main"><div class="kind">Plus-One</div><div class="who">Chidi Okafor<small>Blue wristband</small></div></div>
+<div class="perf" aria-hidden="true"></div>
+<div class="code"><div class="qr" id="q2"></div><small>3M8D · K2PL</small></div>
+<dl class="facts"><div><dt>Date</dt><dd>Sat 5 Dec 2026</dd></div><div><dt>Venue</dt><dd>Delta Continental, Ajao Estate</dd></div><div><dt>Room</dt><dd>Shared with Adaeze</dd></div><div><dt>Doors</dt><dd>Morning, time to be confirmed</dd></div></dl><span class="no">FAF-03</span><span class="sample">Sample ticket</span></article>
+</div>
+<div class="gate">
+<p><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="3.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9 1.5v2M9 14.5v2M1.5 9h2M14.5 9h2M3.7 3.7l1.4 1.4M12.9 12.9l1.4 1.4M3.7 14.3l1.4-1.4M12.9 5.1l1.4-1.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span><b>Turn your brightness up</b> so the code scans first time.</span></p>
+<p><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><rect x="4" y="1.5" width="10" height="15" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7.5 13.5h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span><b>No signal?</b> A screenshot of this page works just as well.</span></p>
+<p><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="6" r="3.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M2.5 16.5c.8-3.2 3.4-5 6.5-5s5.7 1.8 6.5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span><b>Lost your phone?</b> Give your name or the last 4 digits of your number at the gate.</span></p>
+</div></main>
+<script>function q(id,t){const x=qrcode(0,'M');x.addData(t);x.make();document.getElementById(id).innerHTML=x.createSvgTag({cellSize:6,margin:0,scalable:true})}q('q1','https://fitafricafest.com/t/SAMPLE-GUEST-7Q2K');q('q2','https://fitafricafest.com/t/SAMPLE-PLUS-3M8D');</script>
+</body></html>

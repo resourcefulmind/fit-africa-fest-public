@@ -1,0 +1,301 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../layouts/Staff.astro";
+import { forbidden } from "../../lib/auth/refusals";
+import { handoversFor, recordHandover, repBalances } from "../../lib/handovers";
+import { lagosTime } from "../../lib/lagos-time";
+import { naira, parseNaira } from "../../lib/money";
+
+export const prerender = false;
+
+const me = Astro.locals.staff;
+if (!me) return Astro.redirect("/signin", 303);
+
+type Field = "repId" | "amount" | "note" | "handoverId";
+
+const MESSAGES: Record<Field, string> = {
+	repId: "Choose whose money this is.",
+	amount: "Enter the amount in naira, for example 50,000.",
+	note: 'Write a note of up to 200 characters, for example "Cash to Bimpe" or "Guest paid Bimpe by transfer".',
+	handoverId: "This form had expired, so nothing was recorded. Check the details and record the Handover again.",
+};
+
+let values = { handoverId: crypto.randomUUID() as string, repId: "", amount: "", note: "" };
+let invalid: Field[] = [];
+let refusal: string | null = null;
+
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	const text = (key: string) => String(form.get(key) ?? "");
+	values = { handoverId: text("handoverId"), repId: text("repId"), amount: text("amount"), note: text("note") };
+
+	const repId = Number(values.repId);
+	const amountKobo = parseNaira(values.amount);
+	if (values.repId === "" || !Number.isSafeInteger(repId)) invalid.push("repId");
+	if (amountKobo === null || amountKobo <= 0) invalid.push("amount");
+
+	if (invalid.length === 0) {
+		const result = await recordHandover(
+			env.DB,
+			{ handoverId: values.handoverId, repId, amountKobo: amountKobo!, note: values.note },
+			me,
+			Date.now(),
+		);
+		if (result.ok) return Astro.redirect(`/admin/handovers?recorded=${repId}`, 303);
+		if (result.reason === "forbidden") return forbidden();
+		if (result.reason === "more-than-owed") {
+			refusal = `That is more than they owe (${naira(result.owedKobo)}), so nothing was recorded.`;
+		} else {
+			invalid = result.fields.map((field) => (field === "amountKobo" ? "amount" : field));
+		}
+	} else if (values.note.trim().length === 0 || values.note.trim().length > 200) {
+		invalid.push("note");
+	}
+
+	Astro.response.status = 422;
+	// A refused Handover wrote nothing; a fresh id keeps an expired form from blocking the retry.
+	if (invalid.includes("handoverId")) values.handoverId = crypto.randomUUID();
+}
+
+const [balances, handovers] = await Promise.all([repBalances(env.DB), handoversFor(env.DB)]);
+const recordedId = Number(Astro.url.searchParams.get("recorded"));
+const recorded = Astro.request.method === "GET" ? balances.find((row) => row.repId === recordedId) : undefined;
+const totalOwed = balances.reduce((sum, row) => sum + row.owedKobo, 0);
+const errorId = (field: Field) => (invalid.includes(field) ? `${field}-error` : undefined);
+---
+
+<Staff title="Handovers">
+	<h1>Handovers</h1>
+	<p class="muted">
+		Record money a Rep hands to the finance lead, Bimpe. Money a Guest paid straight to Bimpe is a Handover too: record it
+		against the Rep who sold, and say so in the note.
+	</p>
+
+	{
+		recorded && (
+			<p class="notice" data-kind="ok" role="status">
+				Handover recorded. {recorded.name} now owes {naira(recorded.owedKobo)}.
+			</p>
+		)
+	}
+	{
+		(refusal || invalid.length > 0) && (
+			<div class="notice" data-kind="error" role="alert" data-error-summary tabindex="-1">
+				<p>The Handover was not recorded.</p>
+				<ul>
+					{refusal && <li>{refusal}</li>}
+					{invalid.map((field) => (
+						<li>{MESSAGES[field]}</li>
+					))}
+				</ul>
+			</div>
+		)
+	}
+
+	<h2>Record a Handover</h2>
+	<form method="post" class="stack" novalidate>
+		<input type="hidden" name="handoverId" value={values.handoverId} />
+		<label>
+			Whose money
+			<select
+				name="repId"
+				required
+				aria-invalid={invalid.includes("repId") ? "true" : undefined}
+				aria-describedby={errorId("repId")}
+			>
+				<option value="">Choose a Rep</option>
+				{balances.map((row) => (
+					<option value={row.repId} selected={String(row.repId) === values.repId}>
+						{`${row.name}${row.active ? "" : " (removed)"}: owes ${naira(row.owedKobo)}`}
+					</option>
+				))}
+			</select>
+		</label>
+		{invalid.includes("repId") && <p id="repId-error" class="field-error">{MESSAGES.repId}</p>}
+
+		<label>
+			Amount in naira
+			<input
+				name="amount"
+				inputmode="decimal"
+				value={values.amount}
+				autocomplete="off"
+				required
+				aria-invalid={invalid.includes("amount") ? "true" : undefined}
+				aria-describedby={errorId("amount")}
+			/>
+		</label>
+		{invalid.includes("amount") && <p id="amount-error" class="field-error">{MESSAGES.amount}</p>}
+
+		<label>
+			Note
+			<input
+				name="note"
+				value={values.note}
+				autocomplete="off"
+				required
+				maxlength="200"
+				aria-invalid={invalid.includes("note") ? "true" : undefined}
+				aria-describedby={errorId("note")}
+			/>
+		</label>
+		{invalid.includes("note") && <p id="note-error" class="field-error">{MESSAGES.note}</p>}
+
+		<button type="submit" class="button">Record Handover</button>
+	</form>
+
+	<h2>Balances</h2>
+	<p class="muted">Still to hand over in all: <strong>{naira(totalOwed)}</strong></p>
+	<table class="list" aria-label="Balances">
+		<thead>
+			<tr>
+				<th scope="col">Name</th>
+				<th scope="col">Sales</th>
+				<th scope="col">Collected</th>
+				<th scope="col">Handed over</th>
+				<th scope="col">Owes</th>
+			</tr>
+		</thead>
+		<tbody>
+			{
+				balances.map((row) => (
+					<tr>
+						<td>
+							{row.name}
+							{!row.active && <span class="muted"> (removed)</span>}
+						</td>
+						<td>
+							<span class="cell-label">Sales </span>
+							{row.sales}
+						</td>
+						<td>
+							<span class="cell-label">Collected </span>
+							{naira(row.soldKobo)}
+						</td>
+						<td>
+							<span class="cell-label">Handed over </span>
+							{naira(row.handedOverKobo)}
+						</td>
+						<td data-testid="owes">
+							<span class="cell-label">Owes </span>
+							<strong>{naira(row.owedKobo)}</strong>
+						</td>
+					</tr>
+				))
+			}
+		</tbody>
+	</table>
+
+	<h2>Handovers recorded</h2>
+	{
+		handovers.length === 0 ? (
+			<p>None yet.</p>
+		) : (
+			<ul class="recorded">
+				{handovers.map((h) => (
+					<li>
+						<strong>
+							{h.repName}, {naira(h.amountKobo)}
+						</strong>
+						<span>{h.note}</span>
+						<span class="muted">
+							Recorded by {h.recordedByName}, {lagosTime(h.createdAt)}
+						</span>
+					</li>
+				))}
+			</ul>
+		)
+	}
+
+</Staff>
+
+<style>
+	.notice ul {
+		margin: var(--space-2) 0 0;
+		padding-left: var(--space-5);
+	}
+
+	.notice p {
+		margin: 0;
+	}
+
+	.field-error {
+		margin: calc(-1 * var(--space-2)) 0 0;
+		font-size: var(--text-field-label);
+		font-weight: var(--weight-semibold);
+	}
+
+	[aria-invalid="true"] {
+		border-color: var(--color-card);
+		border-width: 2px;
+	}
+
+	.list {
+		width: 100%;
+		border-collapse: collapse;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.list th,
+	.list td {
+		padding: var(--space-3) var(--space-2);
+		border-bottom: 1px solid var(--color-line-on-ink);
+		text-align: left;
+	}
+
+	.list th {
+		font-size: var(--text-label);
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+		color: var(--color-muted-on-ink);
+	}
+
+	.cell-label {
+		display: none;
+		color: var(--color-muted-on-ink);
+	}
+
+	.recorded {
+		display: grid;
+		gap: var(--space-3);
+		padding: 0;
+		list-style: none;
+	}
+
+	.recorded li {
+		display: grid;
+		gap: var(--space-1);
+		padding-bottom: var(--space-3);
+		border-bottom: 1px solid var(--color-line-on-ink);
+	}
+
+	@media (max-width: 899px) {
+		.list thead {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+		}
+
+		.list tr {
+			display: grid;
+			gap: var(--space-1);
+			padding: var(--space-3) 0;
+			border-bottom: 1px solid var(--color-line-on-ink);
+		}
+
+		.list td {
+			padding: 0;
+			border: 0;
+		}
+
+		.list td:first-child {
+			font-weight: var(--weight-semibold);
+		}
+
+		.cell-label {
+			display: inline;
+		}
+	}
+</style>

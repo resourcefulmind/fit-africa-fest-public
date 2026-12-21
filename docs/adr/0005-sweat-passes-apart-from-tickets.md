@@ -1,0 +1,3 @@
+# Sweat Passes are kept apart from Tickets
+
+The free morning pass is stored in its own `sweat_passes` table rather than as a Ticket on a zero-naira Registration. Every count of Places, Online Takings, Rep balances, the guest list, rooms, refunds and Cancellations reads paid Registrations and their Tickets, and each would need a new filter, where one missed filter would quietly break money or capacity; a separate table leaves all of them as tested. The two meet only at `/t/<code>`, which looks up `tickets` first and then `sweat_passes`, at the Door, and in the Upgrade, which marks a Sweat Pass upgraded when its holder's phone pays for a Ticket.

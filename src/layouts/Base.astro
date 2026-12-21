@@ -1,0 +1,48 @@
+---
+import { Font, fontData } from "astro:assets";
+import WebAnalytics from "../components/WebAnalytics.astro";
+import "../styles/base.css";
+
+interface Props {
+	title: string;
+	description: string;
+	/**
+	 * A page whose URL is itself the secret (a Ticket page): kept out of
+	 * search, sends no referrer and carries no analytics beacon, so the link
+	 * never leaves the page.
+	 */
+	personal?: boolean;
+}
+
+const { title, description, personal = false } = Astro.props;
+// Anton's first face is the Latin file that also carries ₦ (astro.config.mjs);
+// the Latin Extended face after it is left to load only where a page needs it.
+const antonLatin = fontData["--font-anton"]?.[0]?.src[0];
+---
+
+<!doctype html>
+<html lang="en-NG">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="color-scheme" content="dark" />
+		<title>{title}</title>
+		<meta name="description" content={description} />
+		{personal && <meta name="robots" content="noindex, nofollow" />}
+		{personal && <meta name="referrer" content="no-referrer" />}
+		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+		<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+		<link rel="manifest" href="/site.webmanifest" />
+		{/* Anton sets the hero (the LCP element) and the ₦ price, both in its
+		    Latin file, so that one file preloads. Bricolage swaps in over a
+		    metric-matched fallback. */}
+		<Font cssVariable="--font-anton" />
+		{antonLatin && <link rel="preload" href={antonLatin.url} as="font" type="font/woff2" crossorigin />}
+		<Font cssVariable="--font-bricolage" />
+		<slot name="head" />
+	</head>
+	<body>
+		<slot />
+		{!personal && <WebAnalytics />}
+	</body>
+</html>

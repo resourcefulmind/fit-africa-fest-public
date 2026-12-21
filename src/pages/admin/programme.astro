@@ -1,0 +1,169 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../layouts/Staff.astro";
+import ConfirmRemove from "../../components/staff/ConfirmRemove.astro";
+import { afterEdit, field, messageFor, outcome, readAction } from "../../lib/content/admin";
+import type { ContentChange } from "../../lib/content/ordered";
+import {
+	addProgrammeItem,
+	listProgramme,
+	moveProgrammeItem,
+	PROGRAMME_LIMITS,
+	type ProgrammeInput,
+	type ProgrammeItem,
+	removeProgrammeItem,
+	updateProgrammeItem,
+} from "../../lib/content/programme";
+import { formatLagosTime } from "../../lib/event";
+import "../../styles/admin-content.css";
+
+export const prerender = false;
+
+const me = Astro.locals.staff;
+if (!me) return Astro.redirect("/signin", 303);
+
+const FIELD_MESSAGES: Record<string, string> = {
+	"invalid-title": `Enter a title of up to ${PROGRAMME_LIMITS.title} characters.`,
+	"invalid-description": `Keep the description to ${PROGRAMME_LIMITS.description} characters.`,
+	"invalid-label": `Keep the label to ${PROGRAMME_LIMITS.label} characters.`,
+	"invalid-startTime": "Enter the start as a time, such as 07:00.",
+	"invalid-endTime": "An end time needs a start time, and cannot be the same. An end earlier than the start counts as the next morning.",
+};
+
+const empty: ProgrammeInput = { title: "", description: "", label: "", startTime: "", endTime: "" };
+let code = Astro.url.searchParams.get("m") ?? "";
+let kept = empty;
+
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	const request = readAction(form);
+	const input: ProgrammeInput = {
+		title: field(form, "title"),
+		description: field(form, "description"),
+		label: field(form, "label"),
+		startTime: field(form, "startTime"),
+		endTime: field(form, "endTime"),
+	};
+	let result: ContentChange = { ok: false, reason: "not-found" };
+	if (request) {
+		const now = Date.now();
+		const { action, id } = request;
+		if (action === "add") result = await addProgrammeItem(env.DB, input, now);
+		else if (action === "update") result = await updateProgrammeItem(env.DB, id, input, now);
+		else if (action === "remove") result = await removeProgrammeItem(env.DB, id);
+		else result = await moveProgrammeItem(env.DB, id, action);
+	}
+	code = request ? outcome(request.action, result) : "not-found";
+	if (result.ok) {
+		await afterEdit(Astro.url.origin);
+		return Astro.redirect(`/admin/programme?m=${code}`, 303);
+	}
+	Astro.response.status = 422;
+	if (request?.action === "add") kept = input;
+}
+
+const message = messageFor(code, FIELD_MESSAGES);
+const items = await listProgramme(env.DB);
+const time = (ms: number | null) => (ms === null ? "" : formatLagosTime(ms));
+const when = (item: ProgrammeItem) =>
+	item.startsAt === null ? (item.label ?? "No time yet") : [time(item.startsAt), time(item.endsAt)].filter(Boolean).join(" to ");
+---
+
+<Staff title="Programme">
+	<h1>Programme</h1>
+	<p class="muted">
+		Times are Lagos time on Saturday 5 December. The earliest start is what the Home countdown counts down to. While a time is unknown,
+		give the item a label such as Morning.
+	</p>
+	{
+		message && (
+			<p class="notice" data-kind={code.endsWith("-ok") ? "ok" : "error"} role="status">
+				{message}
+			</p>
+		)
+	}
+
+	{items.length === 0 && <p class="muted">No Programme yet. The public pages say session times are being finalised.</p>}
+	<ol class="entries">
+		{
+			items.map((item, i) => (
+				<li>
+					<p class="title">{item.title}</p>
+					<p class="meta">{when(item)}</p>
+					<div class="actions">
+						{i < 4 && <span class="muted">On Home ·</span>}
+						<form method="post">
+							<input type="hidden" name="action" value="up" />
+							<input type="hidden" name="id" value={item.id} />
+							<button type="submit" class="link" disabled={i === 0}>
+								Move up<span class="visually-hidden"> "{item.title}"</span>
+							</button>
+						</form>
+						<form method="post">
+							<input type="hidden" name="action" value="down" />
+							<input type="hidden" name="id" value={item.id} />
+							<button type="submit" class="link" disabled={i === items.length - 1}>
+								Move down<span class="visually-hidden"> "{item.title}"</span>
+							</button>
+						</form>
+						<ConfirmRemove id={item.id} what={`"${item.title}"`} />
+					</div>
+					<details>
+						<summary>Edit</summary>
+						<form method="post" class="stack">
+							<input type="hidden" name="action" value="update" />
+							<input type="hidden" name="id" value={item.id} />
+							<label>
+								Title
+								<input name="title" required maxlength={PROGRAMME_LIMITS.title} value={item.title} />
+							</label>
+							<label>
+								Starts <span class="hint">(Lagos time, optional)</span>
+								<input type="time" name="startTime" value={time(item.startsAt)} />
+							</label>
+							<label>
+								Ends <span class="hint">(optional)</span>
+								<input type="time" name="endTime" value={time(item.endsAt)} />
+							</label>
+							<label>
+								Label while the time is unknown <span class="hint">(optional, such as Morning)</span>
+								<input name="label" maxlength={PROGRAMME_LIMITS.label} value={item.label ?? ""} />
+							</label>
+							<label>
+								Description <span class="hint">(optional)</span>
+								<input name="description" maxlength={PROGRAMME_LIMITS.description} value={item.description ?? ""} />
+							</label>
+							<button type="submit" class="button">Save</button>
+						</form>
+					</details>
+				</li>
+			))
+		}
+	</ol>
+
+	<h2>Add an item</h2>
+	<form method="post" class="stack" data-add>
+		<input type="hidden" name="action" value="add" />
+		<label>
+			Title
+			<input name="title" required maxlength={PROGRAMME_LIMITS.title} value={kept.title ?? ""} />
+		</label>
+		<label>
+			Starts <span class="hint">(Lagos time, optional)</span>
+			<input type="time" name="startTime" value={kept.startTime ?? ""} />
+		</label>
+		<label>
+			Ends <span class="hint">(optional)</span>
+			<input type="time" name="endTime" value={kept.endTime ?? ""} />
+		</label>
+		<label>
+			Label while the time is unknown <span class="hint">(optional, such as Morning)</span>
+			<input name="label" maxlength={PROGRAMME_LIMITS.label} value={kept.label ?? ""} />
+		</label>
+		<label>
+			Description <span class="hint">(optional)</span>
+			<input name="description" maxlength={PROGRAMME_LIMITS.description} value={kept.description ?? ""} />
+		</label>
+		<button type="submit" class="button">Add item</button>
+	</form>
+</Staff>

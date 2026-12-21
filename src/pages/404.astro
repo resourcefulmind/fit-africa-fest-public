@@ -1,0 +1,38 @@
+---
+import { SWEAT_PASS_PATH, VENUE } from "../lib/site";
+import Public from "../layouts/Public.astro";
+
+// A mistyped or broken link from a WhatsApp group lands here instead of an
+// unbranded error, with the page's one action still in reach. Rendered on
+// demand, so the middleware still guards a staff path that matches no page
+// (such as `/ADMIN`) before this answers.
+export const prerender = false;
+---
+
+<Public
+	title="Page not found · Fit Africa Fest"
+	description="We could not find that page."
+	shareImage="home"
+	shareImageAlt={`Fit Africa Fest, Saturday 5 December 2026, ${VENUE.shortName}, Lagos`}
+	light
+>
+	<section class="sec page">
+		<div class="wrap">
+			<div class="head"><h1 class="disp">Page not found</h1></div>
+			<p class="lead">We could not find that page. Check the link, or go to the <a href="/">home page</a>.</p>
+			<div class="call">
+				<a class="btn dark" href={SWEAT_PASS_PATH}>Sign up free</a>
+			</div>
+		</div>
+	</section>
+</Public>
+
+<style>
+	.page {
+		padding-top: calc(var(--space-9) + var(--space-7));
+	}
+
+	.call {
+		margin-top: var(--space-7);
+	}
+</style>

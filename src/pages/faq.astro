@@ -1,0 +1,37 @@
+---
+import { VENUE } from "../lib/site";
+import { env } from "cloudflare:workers";
+import FaqList from "../components/site/FaqList.astro";
+import PageCall from "../components/site/PageCall.astro";
+import { loadSiteContent } from "../lib/content/site";
+import { PUBLIC_PAGE_CACHE } from "../lib/edge-cache";
+import { naira } from "../lib/money";
+import Public from "../layouts/Public.astro";
+
+export const prerender = false;
+Astro.response.headers.set("Cache-Control", PUBLIC_PAGE_CACHE);
+
+const content = await loadSiteContent(env.DB);
+---
+
+<Public
+	title="Questions · Fit Africa Fest"
+	description={`What your Fit Africa Fest ticket includes, bringing a Plus-One, rooms at ${VENUE.shortName} and getting your ticket, answered by the Organising Committee.`}
+	shareImage="faq"
+	shareImageAlt="Fit Africa Fest questions and answers"
+	light
+>
+	<section class="sec page">
+		<div class="wrap">
+			<div class="head"><h1 class="disp">Questions</h1></div>
+			<FaqList faqs={content.faqs} />
+			<PageCall price={naira(content.priceKobo)} />
+		</div>
+	</section>
+</Public>
+
+<style>
+	.page {
+		padding-top: calc(var(--space-9) + var(--space-7));
+	}
+</style>

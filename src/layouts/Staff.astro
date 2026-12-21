@@ -1,0 +1,751 @@
+---
+import { env } from "cloudflare:workers";
+import { Font } from "astro:assets";
+import FocusErrorSummary from "../components/FocusErrorSummary.astro";
+import AdminMenu from "../components/staff/AdminMenu.astro";
+import { isCurrent, menuCounts, SHORTCUTS, type MenuCounts } from "../lib/admin/menu";
+import "../styles/base.css";
+
+interface Props {
+	title: string;
+	/** The dashboard's wider page; other pages keep the 720px reading width. */
+	wide?: boolean;
+	/** The menu's counts when the page has read them already (the dashboard); otherwise the layout reads them. */
+	counts?: MenuCounts;
+}
+
+const { title, wide = false } = Astro.props;
+const staff = Astro.locals.staff;
+const path = Astro.url.pathname;
+// Admin pages share the side menu and the phone's bottom bar; Rep and Door
+// pages, and an Admin on them, keep the plain staff bar.
+const adminShell = staff?.role === "admin" && (path === "/admin" || path.startsWith("/admin/"));
+const counts = adminShell ? (Astro.props.counts ?? (await menuCounts(env.DB))) : null;
+
+const ICONS: Record<string, string> = {
+	home: '<path d="M3.5 10.5 12 3.5l8.5 7V20.5h-5.5v-6h-6v6H3.5z"/>',
+	guests:
+		'<path d="M3 6.5h18v3.25a2.25 2.25 0 0 0 0 4.5v3.25H3v-3.25a2.25 2.25 0 0 0 0-4.5z"/><path d="M15 6.5v11" stroke-dasharray="2 2"/>',
+	handovers: '<rect x="2.5" y="6" width="19" height="12"/><circle cx="12" cy="12" r="2.75"/>',
+	refunds: '<path d="M8.5 13.5 4 9l4.5-4.5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H10"/>',
+	more: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+};
+const icon = (name: string) =>
+	`<svg class="ico" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true" focusable="false">${ICONS[name]}</svg>`;
+---
+
+<!doctype html>
+<html lang="en-NG">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+		<meta name="color-scheme" content="dark" />
+		<meta name="robots" content="noindex, nofollow" />
+		<meta name="referrer" content="no-referrer" />
+		<title>{`${title} · Fit Africa Fest staff`}</title>
+		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+		<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+		{/* No analytics beacon on staff pages: sign-in URLs carry a token. */}
+		<Font cssVariable="--font-anton" />
+		<Font cssVariable="--font-bricolage" />
+		<slot name="head" />
+	</head>
+	<body>
+		{
+			adminShell && counts ? (
+				<>
+					<a class="skip" href="#main">
+						Skip to the page
+					</a>
+					<div class="shell">
+						<nav class="side" aria-label="Admin">
+							<a class="side-mark" href="/admin">
+								Fit Africa Fest staff
+							</a>
+							<AdminMenu path={path} counts={counts} />
+						</nav>
+						<div class="content">
+							<header class="bar">
+								<span class="mark">Fit Africa Fest staff</span>
+								<form method="post" action="/signout" class="who">
+									<span>{staff!.name} · Admin</span>
+									<button type="submit" class="link">
+										Sign out
+									</button>
+								</form>
+							</header>
+							<main id="main" class:list={["page", "admin-page", { wide }]}>
+								<slot />
+							</main>
+						</div>
+					</div>
+					<nav class="tabbar" aria-label="Admin shortcuts">
+						{SHORTCUTS.map((s) => (
+							<a href={s.href} aria-current={isCurrent(s.href, path) ? "page" : undefined}>
+								<Fragment set:html={icon(s.icon)} />
+								<span>{s.label}</span>
+							</a>
+						))}
+						<button type="button" popovertarget="more">
+							<Fragment set:html={icon("more")} />
+							<span>More</span>
+						</button>
+					</nav>
+					<div id="more" popover class="sheet" aria-label="All Admin pages">
+						<div class="sheet-head">
+							<p class="sheet-title">All Admin pages</p>
+							<button type="button" class="link" popovertarget="more" popovertargetaction="hide">
+								Close
+							</button>
+						</div>
+						<AdminMenu path={path} counts={counts} />
+					</div>
+				</>
+			) : (
+				<>
+					<header class="bar">
+						<span class="mark">Fit Africa Fest staff</span>
+						{staff && (
+							<form method="post" action="/signout" class="who">
+								<span>
+									{staff.name} · {staff.role === "door" ? "Door Staff" : staff.role === "rep" ? "Rep" : "Admin"}
+								</span>
+								<button type="submit" class="link">
+									Sign out
+								</button>
+							</form>
+						)}
+					</header>
+					<main class="page">
+						<slot />
+					</main>
+				</>
+			)
+		}
+		{/* A form that comes back with errors puts focus on its notice ([data-error-summary]). */}
+		<FocusErrorSummary />
+	</body>
+</html>
+
+<style is:global>
+	/* Browser surfaces in the palette: selection, caret and scrollbars. */
+	::selection {
+		background: var(--color-neon);
+		color: var(--color-ink);
+	}
+
+	html {
+		scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+	}
+
+	.bar {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		align-items: center;
+		gap: var(--space-3);
+		padding: var(--space-4) var(--pad-phone);
+		border-bottom: 1px solid var(--color-line-on-ink);
+	}
+
+	.mark,
+	.side-mark {
+		font-family: var(--font-display);
+		text-transform: uppercase;
+		letter-spacing: var(--tracking-label);
+		text-decoration: none;
+		color: var(--color-card);
+	}
+
+	.who {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+		margin: 0;
+		color: var(--color-muted-on-ink);
+	}
+
+	.page {
+		max-width: 720px;
+		padding: var(--space-6) var(--pad-phone) var(--space-8);
+	}
+
+	.page h1 {
+		margin: 0 0 var(--space-5);
+		font-family: var(--font-display);
+		font-weight: var(--weight-regular);
+		font-size: var(--text-title);
+		line-height: var(--leading-title);
+		text-transform: uppercase;
+	}
+
+	.page h2 {
+		margin: var(--space-7) 0 var(--space-4);
+		font-size: var(--text-lead);
+	}
+
+	.page p {
+		max-width: 60ch;
+	}
+
+	.muted {
+		color: var(--color-muted-on-ink);
+	}
+
+	.visually-hidden {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+
+	.stack {
+		display: grid;
+		gap: var(--space-4);
+		max-width: 440px;
+	}
+
+	/* A heading inside a form sits on the form's own rhythm. */
+	.stack > :is(h2, h3) {
+		margin: 0;
+	}
+
+	/* The form's gap spaces its paragraphs; a hint or error right after a
+	   field hugs that field, so it reads as part of it. */
+	.stack > p {
+		margin: 0;
+	}
+
+	.stack > label + p,
+	.stack > label + p + p.field-error {
+		margin-top: calc(-1 * var(--space-2));
+		font-size: var(--text-field-label);
+	}
+
+	/* Forms one after another read as separate tasks. */
+	.stack + .stack {
+		margin-top: var(--space-6);
+		padding-top: var(--space-6);
+		border-top: 1px solid var(--color-line-on-ink);
+	}
+
+	/* The label's words and any "(optional)" hint share one line; the field
+	   takes the full width below them. */
+	label:not(.check, .choice) {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: var(--space-2) 6px;
+		font-size: var(--text-field-label);
+		font-weight: var(--weight-semibold);
+	}
+
+	label:not(.check, .choice) > :is(input, select, textarea) {
+		flex: 1 0 100%;
+	}
+
+	label .hint {
+		font-weight: var(--weight-regular);
+		color: var(--color-muted-on-ink);
+	}
+
+	/* Fields: a stroke that holds 3:1 on ink, brighter on hover, neon with a
+	   soft neon ring on focus, white and heavier when invalid. `:where` keeps
+	   these at zero specificity, so `select` and page rules can refine them. */
+	:where(input:not([type="checkbox"], [type="radio"], [type="hidden"]), select, textarea) {
+		width: 100%;
+		min-width: 0;
+		min-height: 48px;
+		margin: 0;
+		padding: 0 14px;
+		border: 1px solid var(--color-field-stroke-on-ink);
+		border-radius: var(--radius-field);
+		background-color: var(--color-ink);
+		color: var(--color-card);
+		font: inherit;
+		font-size: var(--text-body);
+		font-weight: var(--weight-regular);
+		caret-color: var(--color-neon);
+		transition:
+			border-color var(--duration-press),
+			box-shadow var(--duration-press);
+	}
+
+	:where(input:not([type="checkbox"], [type="radio"], [type="hidden"]), select, textarea):hover {
+		border-color: rgba(255, 255, 255, 0.62);
+	}
+
+	/* A locked field reads as locked, not only through the hint under it. */
+	:where(input:not([type="checkbox"], [type="radio"], [type="hidden"]), select, textarea):disabled {
+		border-style: dashed;
+		color: var(--color-muted-on-ink);
+		cursor: not-allowed;
+	}
+
+	:where(input:not([type="checkbox"], [type="radio"], [type="hidden"]), select, textarea):focus-visible {
+		outline: none;
+		border-color: var(--color-neon);
+		box-shadow: 0 0 0 3px rgba(230, 255, 58, 0.45);
+	}
+
+	:is(input, select, textarea)[aria-invalid="true"] {
+		border-color: var(--color-card);
+		box-shadow: inset 0 0 0 1px var(--color-card);
+	}
+
+	::placeholder {
+		color: var(--color-muted-on-ink);
+		opacity: 1;
+	}
+
+	/* The browser's own arrow sits on the stroke; this chevron keeps 16px clear. */
+	select {
+		appearance: none;
+		padding-right: 44px;
+		background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E");
+		background-repeat: no-repeat;
+		background-position: right 16px center;
+		background-size: 12px 8px;
+		cursor: pointer;
+	}
+
+	select option {
+		background: var(--color-ink);
+		color: var(--color-card);
+	}
+
+	input::-webkit-calendar-picker-indicator {
+		padding: 4px;
+		cursor: pointer;
+		opacity: 0.85;
+	}
+
+	input[type="file"] {
+		padding: 7px 14px 7px 7px;
+		color: var(--color-muted-on-ink);
+		cursor: pointer;
+	}
+
+	input[type="file"]::file-selector-button {
+		min-height: 32px;
+		margin-right: var(--space-3);
+		padding: 0 var(--space-4);
+		border: 0;
+		border-radius: var(--radius-field);
+		background: rgba(255, 255, 255, 0.14);
+		color: var(--color-card);
+		font: inherit;
+		font-weight: var(--weight-semibold);
+		cursor: pointer;
+	}
+
+	textarea {
+		padding: var(--space-3) 14px;
+		line-height: var(--leading-body);
+	}
+
+	/* Checkboxes and radios (DESIGN.md: Inputs): 22px, a 1.5px stroke, neon
+	   when checked with an ink tick or dot, so they read on ink. */
+	input:is([type="checkbox"], [type="radio"]) {
+		appearance: none;
+		flex: none;
+		display: inline-grid;
+		place-content: center;
+		width: 22px;
+		height: 22px;
+		min-height: 0;
+		margin: 0;
+		border: 1.5px solid rgba(255, 255, 255, 0.62);
+		border-radius: var(--radius-field);
+		background: var(--color-ink);
+		cursor: pointer;
+		transition:
+			background-color var(--duration-press),
+			border-color var(--duration-press);
+	}
+
+	input[type="radio"] {
+		border-radius: 50%;
+	}
+
+	input:is([type="checkbox"], [type="radio"]):hover {
+		border-color: var(--color-card);
+	}
+
+	input:is([type="checkbox"], [type="radio"]):checked {
+		border-color: var(--color-neon);
+		background-color: var(--color-neon);
+	}
+
+	input[type="checkbox"]:checked {
+		background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 10'%3E%3Cpath d='M1.5 5 5.5 8.5 12.5 1.5' fill='none' stroke='%230b0c0e' stroke-width='2.2'/%3E%3C/svg%3E");
+		background-repeat: no-repeat;
+		background-position: center;
+		background-size: 14px 10px;
+	}
+
+	input[type="radio"]::before {
+		content: "";
+		width: 10px;
+		height: 10px;
+		border-radius: 50%;
+		background: var(--color-ink);
+		transform: scale(0);
+		transition: transform var(--duration-press);
+	}
+
+	input[type="radio"]:checked::before {
+		transform: scale(1);
+	}
+
+	input:is([type="checkbox"], [type="radio"])[aria-invalid="true"] {
+		border-color: var(--color-card);
+		border-width: 2px;
+	}
+
+	button {
+		font: inherit;
+		cursor: pointer;
+	}
+
+	.button {
+		justify-self: start;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: var(--space-2);
+		min-height: 48px;
+		padding: 0 var(--space-5);
+		border: 0;
+		border-radius: var(--radius-control);
+		background: var(--color-neon);
+		color: var(--color-ink);
+		font-size: var(--text-button);
+		font-weight: var(--weight-heavy);
+		line-height: 1.1;
+		text-align: center;
+		text-decoration: none;
+		transition: transform var(--duration-press);
+	}
+
+	.button:hover {
+		transform: translateY(-1px);
+	}
+
+	/* The ghost button (DESIGN.md: Buttons) for an action beside a view's main one, so one neon fill leads. */
+	.button.ghost {
+		background: transparent;
+		color: var(--color-card);
+		box-shadow: inset 0 0 0 1.5px currentColor;
+	}
+
+	.button:active {
+		transform: none;
+	}
+
+	.button:focus-visible {
+		outline: 3px solid var(--color-neon);
+		outline-offset: 3px;
+	}
+
+	.button:disabled {
+		opacity: 0.45;
+		cursor: not-allowed;
+		transform: none;
+	}
+
+	/* A text button: lines up with the text around it, no inset of its own. */
+	.link {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		padding: 0;
+		border: 0;
+		background: none;
+		color: var(--color-card);
+		text-decoration: underline;
+		text-decoration-thickness: 1px;
+		text-underline-offset: 4px;
+	}
+
+	.link:hover {
+		text-decoration-thickness: 2px;
+	}
+
+	a {
+		text-underline-offset: 3px;
+	}
+
+	/* A toggle (Edit, Record) reads as a text button with a chevron that turns when open. */
+	.page details > summary {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+		min-height: 44px;
+		cursor: pointer;
+		list-style: none;
+		text-decoration: underline;
+		text-decoration-thickness: 1px;
+		text-underline-offset: 4px;
+	}
+
+	.page details > summary::-webkit-details-marker {
+		display: none;
+	}
+
+	.page details > summary::after {
+		content: "";
+		flex: none;
+		width: 12px;
+		height: 8px;
+		background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%23ffffff' stroke-width='2'/%3E%3C/svg%3E")
+			no-repeat center / contain;
+		transition: transform var(--duration-press);
+	}
+
+	.page details[open] > summary::after {
+		transform: rotate(180deg);
+	}
+
+	.notice {
+		padding: var(--space-4);
+		border: 1px solid var(--color-neon);
+		background: var(--color-glass-fallback);
+	}
+
+	.notice[data-kind="error"] {
+		border-color: var(--color-card);
+	}
+
+	/* Not a link drawn as a button: those keep .button's ink on neon. */
+	.page a:not(.button) {
+		color: var(--color-neon);
+	}
+
+	/* Admin shell: a sticky side menu on desktop, a floating bottom bar on a phone. */
+	.skip {
+		position: absolute;
+		left: var(--space-4);
+		top: -100px;
+		z-index: 20;
+		padding: var(--space-3) var(--space-4);
+		background: var(--color-neon);
+		color: var(--color-ink);
+		font-weight: var(--weight-heavy);
+	}
+
+	.skip:focus {
+		top: var(--space-4);
+	}
+
+	.side {
+		display: none;
+	}
+
+	.content {
+		min-width: 0;
+	}
+
+	.admin-page {
+		padding: var(--space-5) var(--pad-phone) calc(64px + var(--space-8) + env(safe-area-inset-bottom));
+	}
+
+	.admin-page.wide {
+		max-width: 1180px;
+	}
+
+	/* The shortcut bar floats over the page below 900px: keep a focused control above it. */
+	html:has(.tabbar) {
+		scroll-padding-bottom: calc(64px + var(--space-5) + env(safe-area-inset-bottom));
+	}
+
+	.tabbar {
+		position: fixed;
+		z-index: 10;
+		left: 10px;
+		right: 10px;
+		bottom: calc(10px + env(safe-area-inset-bottom));
+		display: grid;
+		grid-template-columns: repeat(5, 1fr);
+		height: 64px;
+		padding: var(--space-1);
+		border-radius: var(--radius-float);
+		border: 1px solid rgba(255, 255, 255, 0.14);
+		background: var(--color-glass-fallback);
+		box-shadow: var(--shadow-liquid-glass);
+	}
+
+	@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+		.tabbar {
+			background: var(--color-glass-tint);
+			-webkit-backdrop-filter: blur(22px) saturate(170%);
+			backdrop-filter: blur(22px) saturate(170%);
+		}
+	}
+
+	@media (prefers-reduced-transparency: reduce) {
+		.tabbar {
+			background: var(--color-glass-fallback-reduced);
+			-webkit-backdrop-filter: none;
+			backdrop-filter: none;
+		}
+	}
+
+	.tabbar a,
+	.tabbar button {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: 2px;
+		min-width: 0;
+		border: 0;
+		border-radius: var(--radius-control);
+		background: none;
+		color: var(--color-card);
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		text-decoration: none;
+	}
+
+	.tabbar .ico {
+		width: 22px;
+		height: 22px;
+	}
+
+	.tabbar [aria-current="page"] {
+		color: var(--color-neon);
+		background: rgba(255, 255, 255, 0.08);
+	}
+
+	.sheet {
+		position: fixed;
+		inset: auto 10px calc(10px + env(safe-area-inset-bottom)) 10px;
+		margin: 0;
+		width: auto;
+		max-height: 80vh;
+		overflow: auto;
+		padding: var(--space-4) var(--space-5) var(--space-5);
+		border: 1px solid rgba(255, 255, 255, 0.14);
+		border-radius: var(--radius-float);
+		/* Solid, not glass: the page showed through the menu's labels. */
+		background: var(--color-ink);
+		box-shadow: var(--shadow-liquid-glass);
+		color: var(--color-card);
+	}
+
+	.sheet::backdrop {
+		background: rgba(0, 0, 0, 0.6);
+	}
+
+	.sheet-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+	}
+
+	.sheet-title {
+		margin: 0;
+		font-weight: var(--weight-heavy);
+	}
+
+	.menu-group ul {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+
+	.menu-head {
+		margin: var(--space-5) 0 var(--space-1);
+		padding-left: var(--space-3);
+		color: var(--color-muted-on-ink);
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+	}
+
+	.menu-group a {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: var(--space-3);
+		min-height: 44px;
+		padding: 0 var(--space-3);
+		border-left: 3px solid transparent;
+		color: var(--color-card);
+		text-decoration: none;
+		font-size: var(--text-body);
+		font-weight: var(--weight-semibold);
+	}
+
+	.menu-group a:hover {
+		background: rgba(255, 255, 255, 0.06);
+	}
+
+	.menu-group a[aria-current="page"] {
+		border-left-color: var(--color-neon);
+		background: rgba(255, 255, 255, 0.08);
+		font-weight: var(--weight-heavy);
+	}
+
+	.menu-count {
+		font-weight: var(--weight-heavy);
+		color: var(--color-neon);
+		font-variant-numeric: tabular-nums;
+	}
+
+	@media (min-width: 900px) {
+		.bar {
+			padding-inline: var(--pad-desktop);
+		}
+
+		.page {
+			padding-inline: var(--pad-desktop);
+		}
+
+		.shell {
+			display: grid;
+			grid-template-columns: 248px minmax(0, 1fr);
+			min-height: 100vh;
+		}
+
+		.side {
+			display: block;
+			position: sticky;
+			top: 0;
+			align-self: start;
+			height: 100vh;
+			overflow: auto;
+			padding: var(--space-4) var(--space-4) var(--space-6);
+			border-right: 1px solid var(--color-line-on-ink);
+		}
+
+		.side-mark {
+			display: flex;
+			align-items: center;
+			min-height: 44px;
+			margin-bottom: var(--space-3);
+			padding: 0 var(--space-3);
+		}
+
+		.tabbar,
+		.shell .bar .mark {
+			display: none;
+		}
+
+		html:has(.tabbar) {
+			scroll-padding-bottom: 0;
+		}
+
+		.shell .bar {
+			justify-content: flex-end;
+		}
+
+		.admin-page {
+			padding: var(--space-6) var(--pad-desktop) var(--space-8);
+		}
+	}
+</style>

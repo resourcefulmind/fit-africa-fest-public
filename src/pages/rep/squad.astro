@@ -1,0 +1,434 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../layouts/Staff.astro";
+import { naira } from "../../lib/money";
+import type { PaymentMethod } from "../../lib/sales/assisted-sale";
+import { placesLeft } from "../../lib/sales/places";
+import { getSettings } from "../../lib/settings";
+import { recordAssistedSquad, type AssistedSquadField } from "../../lib/squads/assisted";
+import { squadsOpen } from "../../lib/squads/open";
+import { SQUAD_NAME_MAX, SQUAD_SIZE, type MemberNumber } from "../../lib/squads/squad";
+import { lastDayBefore } from "../../lib/stay";
+
+// A Squad paid to a Rep in cash or by transfer (docs/specs/squads.md, Design >
+// Assisted Sale): the same fields as /squad, no Paystack fee, no Promoter
+// Code, Plus-One or room.
+export const prerender = false;
+
+const staff = Astro.locals.staff;
+if (!staff) return Astro.redirect("/signin", 303);
+
+const MEMBERS: MemberNumber[] = [2, 3, 4, 5];
+type Field = AssistedSquadField;
+
+const MESSAGES: Record<Field, string> = {
+	squadName: `Enter the Squad's name, up to ${SQUAD_NAME_MAX} characters.`,
+	name: "Enter the Squad Lead's name, up to 100 characters.",
+	phone: "Check the Squad Lead's phone number: a Nigerian mobile such as 0803 123 4567, or + and the country code.",
+	email: "Enter the Squad Lead's email address. Their Ticket goes there.",
+	...(Object.fromEntries(
+		MEMBERS.flatMap((n) => [
+			[`member${n}Name`, `Enter member ${n}'s name, up to 100 characters.`],
+			[`member${n}Phone`, `Check member ${n}'s phone number: a Nigerian mobile such as 0803 123 4567, or + and the country code.`],
+			[`member${n}Email`, `Check member ${n}'s email address, or leave it empty.`],
+		]),
+	) as Record<`member${MemberNumber}${"Name" | "Phone" | "Email"}`, string>),
+	payment: "Choose how the Squad paid you: cash or transfer.",
+	note: "Keep the payment note to 200 characters.",
+	saleId: "This form had expired, so nothing was recorded. Check the details and record the Squad again.",
+};
+
+let values = {
+	saleId: crypto.randomUUID() as string,
+	squadName: "",
+	name: "",
+	phone: "",
+	email: "",
+	mailingList: false,
+	members: MEMBERS.map(() => ({ name: "", phone: "", email: "" })),
+	payment: "",
+	note: "",
+};
+let invalid: Field[] = [];
+let refusal: string | null = null;
+
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	const text = (key: string) => String(form.get(key) ?? "");
+	values = {
+		saleId: text("saleId"),
+		squadName: text("squadName"),
+		name: text("name"),
+		phone: text("phone"),
+		email: text("email"),
+		mailingList: form.get("mailingList") === "yes",
+		members: MEMBERS.map((n) => ({ name: text(`member${n}Name`), phone: text(`member${n}Phone`), email: text(`member${n}Email`) })),
+		payment: text("payment"),
+		note: text("note"),
+	};
+	const result = await recordAssistedSquad(
+		env.DB,
+		{
+			saleId: values.saleId,
+			repId: staff.id,
+			payment: values.payment as PaymentMethod,
+			note: values.note,
+			squad: {
+				squadName: values.squadName,
+				lead: { name: values.name, phone: values.phone, email: values.email, mailingList: values.mailingList },
+				members: values.members,
+			},
+		},
+		Date.now(),
+	);
+	if (result.ok) return Astro.redirect(`/rep/squads/${result.squadId}?recorded=1`, 303);
+
+	Astro.response.status = 422;
+	if (result.reason === "invalid") invalid = result.fields;
+	else if (result.reason === "squads-closed") refusal = "Squads are not on sale right now, so this Squad was not recorded. Give the Squad their money back.";
+	else if (result.reason === "name-taken") refusal = "Another Squad already has that name, so this Squad was not recorded. Ask the Squad for a different name.";
+	else if (result.placesLeft === 0) refusal = "Sold Out: every Place is taken or held, so this Squad was not recorded. Give the Squad their money back.";
+	else
+		refusal = `Only ${result.placesLeft} ${result.placesLeft === 1 ? "Place is" : "Places are"} left and a Squad needs ${SQUAD_SIZE}, so this Squad was not recorded. Give the Squad their money back.`;
+	// A refused Squad wrote nothing; a fresh id keeps an expired form from blocking the retry.
+	if (invalid.includes("saleId")) values.saleId = crypto.randomUUID();
+}
+
+const now = Date.now();
+const [settings, left] = await Promise.all([getSettings(env.DB), placesLeft(env.DB, now)]);
+const open = squadsOpen(settings, now);
+// A Squad needs 5 Places: with fewer, the form is not shown, so no Rep collects for a Squad that cannot be recorded.
+const placesForSquad = left >= SQUAD_SIZE;
+const namesFinal = now >= settings.changeDeadlineAt;
+const errorId = (field: Field) => (invalid.includes(field) ? `${field}-error` : undefined);
+const invalidAttr = (field: Field) => (invalid.includes(field) ? "true" : undefined);
+---
+
+<Staff title="Squad of 5">
+	<h1>Squad of 5</h1>
+	{
+		!open ? (
+			<p data-squads="closed">
+				Squads are not on sale right now, so a Squad cannot be recorded. <a href="/rep">Record a sale for one Guest</a>
+			</p>
+		) : !placesForSquad ? (
+			<p data-squads="full">
+				{left === 0 ? "Sold Out: every Place is taken or held" : `Only ${left} ${left === 1 ? "Place is" : "Places are"} left`}, so a
+				Squad of {SQUAD_SIZE} cannot be recorded. <a href="/rep">Record a sale for one Guest</a>
+			</p>
+		) : (
+			<p class="muted" data-squads="open">
+				{left} of {settings.capacity} Places left. Collect {naira(settings.squadPriceKobo)} for all five in cash or by transfer
+				before you record the Squad. A Squad has no Plus-Ones, rooms or Promoter Codes.
+			</p>
+		)
+	}
+	<p><a href="/rep/sales">Your sales and what you owe</a></p>
+
+	{
+		refusal && (
+			<p class="notice" data-kind="error" role="alert" data-error-summary tabindex="-1">
+				{refusal}
+			</p>
+		)
+	}
+	{
+		invalid.length > 0 && (
+			<div class="notice" data-kind="error" role="alert" data-error-summary tabindex="-1">
+				<p>The Squad was not recorded.</p>
+				<ul>
+					{invalid.map((field) => (
+						<li>{MESSAGES[field]}</li>
+					))}
+				</ul>
+			</div>
+		)
+	}
+
+	{
+		open && placesForSquad && (
+			<form method="post" class="stack sale" novalidate>
+				<input type="hidden" name="saleId" value={values.saleId} />
+
+				<label>
+					Squad name
+					<input
+						name="squadName"
+						value={values.squadName}
+						autocomplete="off"
+						required
+						maxlength={SQUAD_NAME_MAX}
+						aria-invalid={invalidAttr("squadName")}
+						aria-describedby={errorId("squadName") ?? "squadName-hint"}
+					/>
+				</label>
+				{invalid.includes("squadName") ? (
+					<p id="squadName-error" class="field-error">
+						{MESSAGES.squadName}
+					</p>
+				) : (
+					<p id="squadName-hint" class="hint">
+						On all five Tickets. No two Squads can share a name.
+					</p>
+				)}
+
+				<fieldset class="person">
+					<legend>Squad Lead</legend>
+					<label>
+						Name
+						<input
+							name="name"
+							value={values.name}
+							autocomplete="off"
+							required
+							maxlength="100"
+							aria-invalid={invalidAttr("name")}
+							aria-describedby={errorId("name")}
+						/>
+					</label>
+					{invalid.includes("name") && (
+						<p id="name-error" class="field-error">
+							{MESSAGES.name}
+						</p>
+					)}
+					<label>
+						Phone
+						<input
+							name="phone"
+							type="tel"
+							inputmode="tel"
+							value={values.phone}
+							autocomplete="off"
+							required
+							aria-invalid={invalidAttr("phone")}
+							aria-describedby={errorId("phone")}
+						/>
+					</label>
+					{invalid.includes("phone") && (
+						<p id="phone-error" class="field-error">
+							{MESSAGES.phone}
+						</p>
+					)}
+					<label>
+						Email
+						<input
+							name="email"
+							type="email"
+							inputmode="email"
+							value={values.email}
+							autocomplete="off"
+							required
+							maxlength="254"
+							aria-invalid={invalidAttr("email")}
+							aria-describedby={errorId("email")}
+						/>
+					</label>
+					{invalid.includes("email") && (
+						<p id="email-error" class="field-error">
+							{MESSAGES.email}
+						</p>
+					)}
+				</fieldset>
+
+				{MEMBERS.map((n, i) => {
+					const nameField = `member${n}Name` as const;
+					const phoneField = `member${n}Phone` as const;
+					const emailField = `member${n}Email` as const;
+					return (
+						<fieldset class="person">
+							<legend>Member {n}</legend>
+							<label>
+								Name
+								<input
+									name={nameField}
+									value={values.members[i].name}
+									autocomplete="off"
+									required
+									maxlength="100"
+									aria-invalid={invalidAttr(nameField)}
+									aria-describedby={errorId(nameField)}
+								/>
+							</label>
+							{invalid.includes(nameField) && (
+								<p id={`${nameField}-error`} class="field-error">
+									{MESSAGES[nameField]}
+								</p>
+							)}
+							<label>
+								Phone
+								<input
+									name={phoneField}
+									type="tel"
+									inputmode="tel"
+									value={values.members[i].phone}
+									autocomplete="off"
+									required
+									aria-invalid={invalidAttr(phoneField)}
+									aria-describedby={errorId(phoneField)}
+								/>
+							</label>
+							{invalid.includes(phoneField) && (
+								<p id={`${phoneField}-error`} class="field-error">
+									{MESSAGES[phoneField]}
+								</p>
+							)}
+							<label>
+								Email (optional)
+								<input
+									name={emailField}
+									type="email"
+									inputmode="email"
+									value={values.members[i].email}
+									autocomplete="off"
+									maxlength="254"
+									aria-invalid={invalidAttr(emailField)}
+									aria-describedby={errorId(emailField)}
+								/>
+							</label>
+							{invalid.includes(emailField) && (
+								<p id={`${emailField}-error`} class="field-error">
+									{MESSAGES[emailField]}
+								</p>
+							)}
+						</fieldset>
+					);
+				})}
+				<p class="hint">
+					You send each member their own Ticket on WhatsApp after you record the Squad. Members can share a phone number.{" "}
+					{namesFinal ? "Names cannot be changed after you record the Squad." : `Names can change until ${lastDayBefore(settings.changeDeadlineAt)}.`}
+				</p>
+
+				<fieldset aria-invalid={invalidAttr("payment")} aria-describedby={errorId("payment")}>
+					<legend>Paid by</legend>
+					<label class="choice">
+						<input type="radio" name="payment" value="cash" checked={values.payment === "cash"} required />
+						Cash
+					</label>
+					<label class="choice">
+						<input type="radio" name="payment" value="transfer" checked={values.payment === "transfer"} />
+						Transfer
+					</label>
+				</fieldset>
+				{invalid.includes("payment") && (
+					<p id="payment-error" class="field-error">
+						{MESSAGES.payment}
+					</p>
+				)}
+
+				<label>
+					Payment note (optional)
+					<input
+						name="note"
+						value={values.note}
+						autocomplete="off"
+						maxlength="200"
+						aria-invalid={invalidAttr("note")}
+						aria-describedby={errorId("note") ?? "note-hint"}
+					/>
+				</label>
+				{invalid.includes("note") ? (
+					<p id="note-error" class="field-error">
+						{MESSAGES.note}
+					</p>
+				) : (
+					<p id="note-hint" class="hint">
+						For example, whose account the transfer came from.
+					</p>
+				)}
+
+				<fieldset>
+					<legend>Mailing List</legend>
+					<p class="ask">Ask the Squad Lead aloud: "Would you like to hear about next year's Fit Africa Fest?"</p>
+					<label class="choice">
+						<input type="checkbox" name="mailingList" value="yes" checked={values.mailingList} />
+						They said yes
+					</label>
+					<p class="hint">Tick only if they said yes. It covers the Squad Lead only.</p>
+				</fieldset>
+
+				<button type="submit" class="button">Record Squad</button>
+			</form>
+		)
+	}
+</Staff>
+
+<style>
+	.sale fieldset {
+		display: grid;
+		gap: var(--space-2);
+		margin: 0;
+		padding: 0;
+		border: 0;
+	}
+
+	.sale legend {
+		margin-bottom: var(--space-2);
+		padding: 0;
+		font-size: var(--text-field-label);
+		font-weight: var(--weight-semibold);
+	}
+
+	.sale .person legend {
+		font-size: var(--text-body);
+	}
+
+	.sale .choice {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+		min-height: 44px;
+		font-size: var(--text-body);
+		font-weight: var(--weight-regular);
+	}
+
+	.sale .choice input {
+		width: 22px;
+		height: 22px;
+		min-height: 0;
+		margin: 0;
+		accent-color: var(--color-neon);
+	}
+
+	.sale .hint,
+	.sale .ask,
+	.sale .field-error {
+		margin: calc(-1 * var(--space-2)) 0 0;
+		font-size: var(--text-field-label);
+	}
+
+	.sale .hint {
+		color: var(--color-muted-on-ink);
+	}
+
+	.sale fieldset .hint,
+	.sale fieldset .ask {
+		margin: 0;
+	}
+
+	.sale .ask {
+		font-size: var(--text-body);
+	}
+
+	.sale .field-error {
+		color: var(--color-card);
+		font-weight: var(--weight-semibold);
+	}
+
+	.sale [aria-invalid="true"]:not(fieldset) {
+		border-color: var(--color-card);
+		border-width: 2px;
+	}
+
+	.notice {
+		margin: 0 0 var(--space-5);
+	}
+
+	.notice ul {
+		margin: var(--space-2) 0 0;
+		padding-left: var(--space-5);
+	}
+
+	.notice p {
+		margin: 0;
+	}
+</style>

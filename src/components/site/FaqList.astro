@@ -1,0 +1,40 @@
+---
+import type { Faq } from "../../lib/content/faqs";
+import { CONTACT_EMAIL } from "../../lib/site";
+import LinkedText from "./LinkedText.astro";
+
+interface Props {
+	faqs: Faq[];
+	/** Open the first answer, as Home does. */
+	openFirst?: boolean;
+}
+
+const { faqs, openFirst = false } = Astro.props;
+const paragraphs = (answer: string) => answer.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+---
+
+{
+	faqs.length > 0 ? (
+		<div class="faq">
+			{faqs.map((faq, i) => (
+				<details open={openFirst && i === 0}>
+					<summary>
+						{faq.question}
+						<span aria-hidden="true" />
+					</summary>
+					<div class="a">
+						{paragraphs(faq.answer).map((p) => (
+							<p>
+								<LinkedText text={p} />
+							</p>
+						))}
+					</div>
+				</details>
+			))}
+		</div>
+	) : (
+		<p class="empty">
+			Answers are on their way. Until then, email <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a> with any question.
+		</p>
+	)
+}

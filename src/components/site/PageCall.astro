@@ -1,0 +1,46 @@
+---
+import { SQUAD_PATH, SWEAT_PASS_PATH, TICKET_PATH } from "../../lib/site";
+
+interface Props {
+	price: string;
+	/** The Squad price, only while a Squad can be bought online; the line is left out otherwise. */
+	squadPrice?: string | null;
+}
+---
+
+{/* The one action on every reading page: sign up free. The ticket for the after party comes second. */}
+<div class="call">
+	<a class="btn dark" href={SWEAT_PASS_PATH}>Sign up free</a>
+	<p class="then">
+		Staying for the after party? <a href={TICKET_PATH}>Get a ticket</a>, {Astro.props.price} for you and your Plus-One.
+	</p>
+	{
+		Astro.props.squadPrice && (
+			<p class="then" data-squad-offer>
+				Coming as five? <a href={SQUAD_PATH}>Buy your Squad tickets</a>, {Astro.props.squadPrice} for you and 4 friends.
+			</p>
+		)
+	}
+</div>
+
+<style>
+	.call {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-5);
+		margin-top: var(--space-8);
+		padding-top: var(--space-6);
+		border-top: 2px solid var(--color-ink);
+	}
+
+	.then {
+		font-weight: var(--weight-semibold);
+		max-width: 46ch;
+	}
+
+	.then a {
+		text-decoration: underline;
+		text-underline-offset: 3px;
+	}
+</style>

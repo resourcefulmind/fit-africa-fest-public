@@ -1,0 +1,118 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../layouts/Staff.astro";
+import ConfirmRemove from "../../components/staff/ConfirmRemove.astro";
+import { afterEdit, field, messageFor, outcome, readAction } from "../../lib/content/admin";
+import { addFaq, FAQ_LIMITS, type FaqInput, listFaqs, moveFaq, removeFaq, updateFaq } from "../../lib/content/faqs";
+import type { ContentChange } from "../../lib/content/ordered";
+import "../../styles/admin-content.css";
+
+export const prerender = false;
+
+const me = Astro.locals.staff;
+if (!me) return Astro.redirect("/signin", 303);
+
+const FIELD_MESSAGES: Record<string, string> = {
+	"invalid-question": `Enter a question of up to ${FAQ_LIMITS.question} characters.`,
+	"invalid-answer": `Enter an answer of up to ${FAQ_LIMITS.answer} characters.`,
+};
+
+let code = Astro.url.searchParams.get("m") ?? "";
+let kept: FaqInput = { question: "", answer: "" };
+
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	const request = readAction(form);
+	const input: FaqInput = { question: field(form, "question"), answer: field(form, "answer") };
+	let result: ContentChange = { ok: false, reason: "not-found" };
+	if (request) {
+		const now = Date.now();
+		const { action, id } = request;
+		if (action === "add") result = await addFaq(env.DB, input, now);
+		else if (action === "update") result = await updateFaq(env.DB, id, input, now);
+		else if (action === "remove") result = await removeFaq(env.DB, id);
+		else result = await moveFaq(env.DB, id, action);
+	}
+	code = request ? outcome(request.action, result) : "not-found";
+	if (result.ok) {
+		await afterEdit(Astro.url.origin);
+		return Astro.redirect(`/admin/faq?m=${code}`, 303);
+	}
+	Astro.response.status = 422;
+	if (request?.action === "add") kept = input;
+}
+
+const message = messageFor(code, FIELD_MESSAGES);
+const faqs = await listFaqs(env.DB);
+---
+
+<Staff title="FAQ">
+	<h1>FAQ</h1>
+	<p class="muted">Home shows the first five; the FAQ page shows them all. Leave a blank line in an answer to start a new paragraph.</p>
+	{
+		message && (
+			<p class="notice" data-kind={code.endsWith("-ok") ? "ok" : "error"} role="status">
+				{message}
+			</p>
+		)
+	}
+
+	{faqs.length === 0 && <p class="muted">No questions yet. The public FAQ says answers are on their way.</p>}
+	<ol class="entries">
+		{
+			faqs.map((faq, i) => (
+				<li data-faq-id={faq.id}>
+					<p class="title">{faq.question}</p>
+					<div class="actions">
+						{i < 5 && <span class="muted">On Home ·</span>}
+						<form method="post">
+							<input type="hidden" name="action" value="up" />
+							<input type="hidden" name="id" value={faq.id} />
+							<button type="submit" class="link" disabled={i === 0}>
+								Move up<span class="visually-hidden"> "{faq.question}"</span>
+							</button>
+						</form>
+						<form method="post">
+							<input type="hidden" name="action" value="down" />
+							<input type="hidden" name="id" value={faq.id} />
+							<button type="submit" class="link" disabled={i === faqs.length - 1}>
+								Move down<span class="visually-hidden"> "{faq.question}"</span>
+							</button>
+						</form>
+						<ConfirmRemove id={faq.id} what={`"${faq.question}"`} />
+					</div>
+					<details>
+						<summary>Edit</summary>
+						<form method="post" class="stack">
+							<input type="hidden" name="action" value="update" />
+							<input type="hidden" name="id" value={faq.id} />
+							<label>
+								Question
+								<input name="question" required maxlength={FAQ_LIMITS.question} value={faq.question} />
+							</label>
+							<label>
+								Answer
+								<textarea name="answer" required maxlength={FAQ_LIMITS.answer}>{faq.answer}</textarea>
+							</label>
+							<button type="submit" class="button">Save</button>
+						</form>
+					</details>
+				</li>
+			))
+		}
+	</ol>
+
+	<h2>Add a question</h2>
+	<form method="post" class="stack" data-add>
+		<input type="hidden" name="action" value="add" />
+		<label>
+			Question
+			<input name="question" required maxlength={FAQ_LIMITS.question} value={kept.question ?? ""} />
+		</label>
+		<label>
+			Answer
+			<textarea name="answer" required maxlength={FAQ_LIMITS.answer}>{kept.answer ?? ""}</textarea>
+		</label>
+		<button type="submit" class="button">Add question</button>
+	</form>
+</Staff>

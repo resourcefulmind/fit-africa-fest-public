@@ -1,0 +1,301 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../layouts/Staff.astro";
+import { firstPages, holderMatches, listPeople, PEOPLE_PAGE, type Holder } from "../../lib/admin/people";
+import { lagosClock, lagosTime } from "../../lib/lagos-time";
+import { getSettings } from "../../lib/settings";
+export const prerender = false;
+const me = Astro.locals.staff;
+if (!me) return Astro.redirect("/signin", 303);
+const [people, settings] = await Promise.all([listPeople(env.DB), getSettings(env.DB)]);
+
+// Which Holders to show: everyone, Ticket holders, or Free Workout Pass holders.
+const FILTERS = [
+	{ type: "all", label: "Everyone", empty: "Nobody has a Ticket or a Free Workout Pass yet.", keep: (_: Holder) => true },
+	{ type: "tickets", label: "Tickets", empty: "Nobody has a Ticket yet.", keep: (h: Holder) => h.kind !== "sweat" },
+	{ type: "passes", label: "Free Workout Passes", empty: "Nobody has a Free Workout Pass yet.", keep: (h: Holder) => h.kind === "sweat" },
+] as const;
+type FilterType = (typeof FILTERS)[number]["type"];
+const asked = Astro.url.searchParams.get("type");
+const filter = FILTERS.find((f) => f.type === asked) ?? FILTERS[0];
+const counts = Object.fromEntries(FILTERS.map((f) => [f.type, people.filter(f.keep).length]));
+
+const query = (Astro.url.searchParams.get("q") ?? "").trim();
+const shown = people.filter((h) => filter.keep(h) && holderMatches(h, query));
+
+// 100 at a time; search and the filters still cover everyone, and the CSV holds everyone.
+const page = firstPages(shown, Astro.url.searchParams.get("show"));
+
+const href = (type: FilterType, show?: number) => {
+	const params = new URLSearchParams(type === "all" ? {} : { type });
+	if (query) params.set("q", query);
+	if (show) params.set("show", String(show));
+	const search = params.toString();
+	return search ? `/admin/people?${search}` : "/admin/people";
+};
+const peopleCount = (count: number) => (count === 1 ? "1 person" : `${count} people`);
+const open = Date.now() < settings.changeDeadlineAt;
+// Who Arrived shows from the first Check-in on the day, so the list stays plain before it.
+const anyArrived = people.some((h) => h.arrivedSweatAt !== null || h.arrivedRaveAt !== null);
+const at = (time: number | null) => (time === null ? "not yet" : lagosClock(time));
+---
+<Staff title="People">
+	<h1>People</h1>
+	<p class="muted">
+		Expected at the Morning Workout: {peopleCount(counts.all)}, {counts.tickets} with a Ticket and {counts.passes} with a Free Workout Pass.
+		{" "}Only the {counts.tickets} with a Ticket are expected at The Rave.
+	</p>
+	<p class="muted">
+		{
+			open
+				? `Names and Plus-Ones on Tickets can change until ${lagosTime(settings.changeDeadlineAt - 1)}.`
+				: "The Change Deadline has passed, so names and Plus-Ones can no longer change."
+		}
+	</p>
+	<p class="exports">
+		<a class="button" href="/admin/people.csv" download>Export everyone (CSV)</a>
+		<a class="button ghost" href="/admin/guests.csv" download>Export the guest list (CSV)</a>
+	</p>
+	<p><a href="/admin/rooms.csv" download>Export the room list for the hotel (CSV)</a></p>
+	<p><a href="/admin/sweat-passes.csv" download>Export the Free Workout Passes, the free morning sign-ups (CSV)</a></p>
+
+	<nav class="filters" aria-label="Show">
+		{
+			FILTERS.map((f) => (
+				<a href={href(f.type)} aria-current={f === filter ? "page" : undefined}>
+					{f.label} <span class="n">{counts[f.type]}</span>
+				</a>
+			))
+		}
+	</nav>
+
+	<form method="get" class="search" role="search">
+		{filter.type !== "all" && <input type="hidden" name="type" value={filter.type} />}
+		<label>
+			Find someone
+			<input name="q" type="search" value={query} placeholder="Name, a phone, or its last 4 digits" autocomplete="off" />
+		</label>
+		<button type="submit" class="button">Search</button>
+	</form>
+
+	<p class="found" role="status" data-testid="found">{query && `${shown.length === 0 ? "Nobody matches" : shown.length === 1 ? "1 person matches" : `${shown.length} people match`} "${query}".`}</p>
+	<div data-results>
+	{!query && shown.length === 0 && <p>{filter.empty}</p>}
+	<ul class="people" aria-label="People">
+		{
+			page.rows.map((h, i) => (
+				<li id={`row-${i + 1}`} data-find={`${h.name}\n${h.guestName ?? ""}`.toLowerCase()}>
+					{h.registrationId ? <a href={`/admin/guests/${h.registrationId}`}>{h.name}</a> : <span class="name">{h.name}</span>}
+					<span class="muted">
+						{h.kind === "plus_one" && `Plus-One of ${h.guestName}`}
+						{h.kind === "guest" && h.committee !== null && `Committee Guest of ${h.committee}`}
+						{h.kind === "guest" &&
+							h.committee === null &&
+							(h.squad ? (
+								<>
+									{"Guest in the Squad "}
+									<a href={`/admin/squads#squad-${h.squad.id}`}>{h.squad.name}</a>
+								</>
+							) : (
+								"Guest"
+							))}
+						{h.wasSweatPass && ", was a Free Workout Pass"}
+						{h.kind === "sweat" &&
+							`Free Workout Pass, ${h.minor ? "under 18, parent's or guardian's phone" : "phone"} ending ${(h.phone ?? "").slice(-4)}`}
+					</span>
+					{anyArrived && (
+						<span class="arrived" data-testid="arrived">
+							{h.kind === "sweat"
+								? `Morning Workout: ${at(h.arrivedSweatAt)}`
+								: `Morning Workout: ${at(h.arrivedSweatAt)}, The Rave: ${at(h.arrivedRaveAt)}`}
+						</span>
+					)}
+				</li>
+			))
+		}
+	</ul>
+	{
+		page.next !== null && (
+			<p class="more">
+				Showing {page.shown} of {shown.length}.{" "}
+				<a href={`${href(filter.type, page.next)}#row-${page.shown + 1}`}>Show {Math.min(PEOPLE_PAGE, shown.length - page.shown)} more</a>
+			</p>
+		)
+	}
+	</div>
+</Staff>
+
+<script>
+	// Find someone as you type: each letter hides the rows on screen whose name doesn't match, then a
+	// pause fetches the full results from the server, by the same rule as the Search button, which
+	// works the same without this. Clearing the box shows the whole list at once, then refreshes it.
+	const form = document.querySelector<HTMLFormElement>("form.search");
+	const box = form?.querySelector<HTMLInputElement>('input[name="q"]');
+	const status = document.querySelector<HTMLElement>('[data-testid="found"]');
+	const results = document.querySelector<HTMLElement>("[data-results]");
+	const filters = document.querySelector<HTMLElement>("nav.filters");
+
+	if (form && box && status && results && filters) {
+		const type = form.querySelector<HTMLInputElement>('input[name="type"]')?.value ?? "";
+		// "Show more" is kept for the unsearched list, so clearing a search returns to the rows that were open.
+		const show = new URLSearchParams(location.search).get("show");
+		const urlFor = (q: string) => {
+			const params = new URLSearchParams();
+			if (type) params.set("type", type);
+			if (q) params.set("q", q);
+			else if (show) params.set("show", show);
+			const search = params.toString();
+			return search ? `/admin/people?${search}` : "/admin/people";
+		};
+		type View = { status: string; results: string; filters: string };
+		const now = (): View => ({ status: status.textContent?.trim() ?? "", results: results.innerHTML, filters: filters.innerHTML });
+		// What the page shows, and for which search; the unsearched list kept so clearing restores it at once.
+		let current = box.value.trim();
+		let shown = now();
+		let whole: View | null = current ? null : shown;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let pending: AbortController | undefined;
+
+		const display = (view: View, q: string) => {
+			status.textContent = view.status;
+			results.innerHTML = view.results;
+			filters.innerHTML = view.filters;
+			[current, shown] = [q, view];
+			history.replaceState(null, "", urlFor(q));
+		};
+		// Put back the last list the server sent, so no row stays hidden by a search that never finished.
+		const failed = () => {
+			display(shown, current);
+			status.textContent = "The search didn't finish. Press Search to try again.";
+		};
+
+		const fetchResults = async (q: string) => {
+			pending?.abort();
+			const controller = (pending = new AbortController());
+			try {
+				const response = await fetch(urlFor(q), { signal: controller.signal, headers: { accept: "text/html" } });
+				// An answer to a search the box has moved past says nothing, even that it failed.
+				if (box.value.trim() !== q) return;
+				// A signed-out session is redirected to the sign-in page, which has no results.
+				if (!response.ok || response.redirected) return failed();
+				const page = new DOMParser().parseFromString(await response.text(), "text/html");
+				const found = page.querySelector("[data-results]");
+				const links = page.querySelector("nav.filters");
+				if (!found || !links) return failed();
+				const view = { status: page.querySelector('[data-testid="found"]')?.textContent?.trim() ?? "", results: found.innerHTML, filters: links.innerHTML };
+				if (!q) whole = view;
+				display(view, q);
+			} catch (error) {
+				// The next letter aborts this request; anything else is a lost connection.
+				if (!controller.signal.aborted) failed();
+			} finally {
+				if (pending === controller) pending = undefined;
+			}
+		};
+
+		box.addEventListener("input", () => {
+			const q = box.value.trim();
+			clearTimeout(timer);
+			pending?.abort();
+			if (q === current) {
+				// Back to what is already shown, or only a space added: nothing to fetch.
+				display(shown, q);
+				return;
+			}
+			if (!q && whole) display(whole, "");
+			else {
+				// A name narrows the rows already here at once; a phone leaves them as they are for the server, which reads it whole.
+				if (!/\d/.test(q)) {
+					const needle = q.toLowerCase();
+					for (const row of results.querySelectorAll<HTMLElement>("li[data-find]")) {
+						row.hidden = !(row.dataset.find ?? "").split("\n").some((field) => field.includes(needle));
+					}
+				}
+				for (const more of results.querySelectorAll<HTMLElement>(".more")) more.hidden = true;
+				status.textContent = "Searching…";
+			}
+			timer = setTimeout(() => void fetchResults(q), 250);
+		});
+	}
+</script>
+<style>
+	.exports {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-3);
+	}
+
+	.filters {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-2);
+		margin-top: var(--space-5);
+	}
+
+	.filters a {
+		padding: var(--space-2) var(--space-3);
+		border: 1px solid var(--color-line-on-ink);
+		border-radius: 999px;
+		text-decoration: none;
+	}
+
+	.filters a[aria-current="page"] {
+		border-color: currentColor;
+		font-weight: var(--weight-semibold);
+	}
+
+	.filters .n {
+		font-variant-numeric: tabular-nums;
+	}
+
+	.search {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: end;
+		gap: var(--space-3);
+		margin: var(--space-5) 0;
+	}
+
+	.search label {
+		flex: 1 1 16rem;
+	}
+
+	.people {
+		list-style: none;
+		padding: 0;
+		border-top: 1px solid var(--color-line-on-ink);
+	}
+
+	.people li {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		gap: var(--space-2);
+		padding: var(--space-3) 0;
+		border-bottom: 1px solid var(--color-line-on-ink);
+		overflow-wrap: anywhere;
+	}
+
+	.people li[hidden] {
+		display: none;
+	}
+
+	.found {
+		margin-bottom: var(--space-3);
+	}
+
+	/* Kept in the page while empty, so screen readers announce the count when it fills. */
+	.found:empty {
+		margin: 0;
+	}
+
+	.people .arrived {
+		flex-basis: 100%;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.people a:first-child,
+	.people .name {
+		font-weight: var(--weight-semibold);
+	}
+</style>

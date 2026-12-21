@@ -1,0 +1,132 @@
+---
+import { env } from "cloudflare:workers";
+import Base from "../../layouts/Base.astro";
+import { spokenDayTime } from "../../lib/lagos-time";
+import { naira } from "../../lib/money";
+import { promoterByToken, promoterStatus } from "../../lib/promoters/report";
+import { CONTACT_EMAIL } from "../../lib/site";
+
+export const prerender = false;
+
+// A Promoter's own numbers (docs/specs/promoter-codes.md): the link is the
+// key, so it is never cached, indexed or sent on as a referrer, and it shows
+// totals only, never a Guest's name, phone or email.
+const PRIVATE_HEADERS = {
+	"Cache-Control": "no-store",
+	"Referrer-Policy": "no-referrer",
+	"X-Robots-Tag": "noindex, nofollow",
+};
+
+const now = Date.now();
+const promoter = await promoterByToken(env.DB, Astro.params.token ?? "", now);
+if (promoter === null) {
+	return new Response(`We could not find that page. Ask the Fit Africa Fest team for your link again, or email ${CONTACT_EMAIL}.`, {
+		status: 404,
+		headers: { ...PRIVATE_HEADERS, "Content-Type": "text/plain; charset=utf-8" },
+	});
+}
+for (const [name, value] of Object.entries(PRIVATE_HEADERS)) Astro.response.headers.set(name, value);
+
+const status = promoterStatus(promoter, now);
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+---
+
+<Base title={`${promoter.name} · Fit Africa Fest`} description="Your numbers for Fit Africa Fest." personal>
+	<main class="main">
+		<p class="eyebrow">Fit Africa Fest · Saturday 5 December</p>
+		<h1>{promoter.name}</h1>
+		<p class="code">
+			Your code: <b>{promoter.code}</b>, {promoter.percent}% off the ticket. {status === "Working" ? `Works until ${spokenDayTime(promoter.endsAt)}.` : `${status}.`}
+		</p>
+
+		<dl class="numbers">
+			<div>
+				<dt>Tickets paid</dt>
+				<dd>{promoter.registrations}</dd>
+			</div>
+			<div>
+				<dt>People coming</dt>
+				<dd>{promoter.people}</dd>
+			</div>
+			<div>
+				<dt>Free Workout Passes</dt>
+				<dd>{promoter.sweatPasses}</dd>
+			</div>
+			<div>
+				<dt>Discounted tickets left</dt>
+				<dd>{promoter.slotsLeft}</dd>
+			</div>
+		</dl>
+
+		<p class="fine">
+			{plural(promoter.registrations, "ticket", "tickets")} paid with your code, worth {naira(promoter.ticketKobo)} after the discount. A ticket
+			with a Plus-One counts once. Tickets people have not finished paying for are not counted yet.
+		</p>
+		<p class="fine">Questions about your commission? Email <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>.</p>
+	</main>
+</Base>
+
+<style>
+	.main {
+		max-width: 560px;
+		margin: 0 auto;
+		padding: var(--space-8) var(--space-5);
+	}
+
+	.eyebrow {
+		font-size: var(--text-label);
+		color: var(--color-muted-on-ink);
+	}
+
+	h1 {
+		margin-top: var(--space-3);
+		font-family: var(--font-display);
+		font-size: var(--text-headline);
+		line-height: 1.05;
+		text-transform: uppercase;
+	}
+
+	.code {
+		margin-top: var(--space-4);
+		font-size: var(--text-lead);
+	}
+
+	.code b {
+		color: var(--color-neon);
+	}
+
+	.numbers {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: var(--space-4);
+		margin-top: var(--space-7);
+	}
+
+	.numbers div {
+		padding: var(--space-4);
+		border: 1px solid var(--color-line-on-ink);
+		border-radius: 12px;
+	}
+
+	.numbers dt {
+		font-size: var(--text-label);
+		color: var(--color-muted-on-ink);
+	}
+
+	.numbers dd {
+		margin: var(--space-2) 0 0;
+		font-family: var(--font-display);
+		font-size: var(--text-numeral);
+		line-height: 1;
+	}
+
+	.fine {
+		margin-top: var(--space-5);
+		font-size: 15px;
+		color: var(--color-muted-on-ink);
+	}
+
+	.fine a {
+		color: inherit;
+	}
+</style>

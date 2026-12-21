@@ -1,0 +1,18 @@
+---
+// Cloudflare Web Analytics beacon: cookieless, so no consent banner.
+// Renders nothing until PUBLIC_CF_BEACON_TOKEN is set at build time.
+// The beacon is added after the window load event: a cross-origin script in
+// the page, even a deferred one, holds DOMContentLoaded and with it the first
+// paint and the body font. It still reads the page's timings once it runs.
+import { PUBLIC_CF_BEACON_TOKEN } from "astro:env/client";
+
+const BEACON_SRC = "https://static.cloudflareinsights.com/beacon.min.js";
+const beacon = PUBLIC_CF_BEACON_TOKEN ? JSON.stringify({ token: PUBLIC_CF_BEACON_TOKEN }) : null;
+// JSON for the inline script, with "<" escaped so the token can never close the tag.
+const js = (value: string) => JSON.stringify(value).replace(/</g, "\\u003c");
+const loader =
+	beacon &&
+	`addEventListener("load",function(){var s=document.createElement("script");s.defer=true;s.src=${js(BEACON_SRC)};s.setAttribute("data-cf-beacon",${js(beacon)});document.body.appendChild(s)},{once:true});`;
+---
+
+{loader && <script is:inline set:html={loader} />}

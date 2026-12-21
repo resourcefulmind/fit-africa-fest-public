@@ -1,0 +1,32 @@
+---
+// Remove cannot be undone, so it opens a confirm step first, whose button
+// names what goes. No JavaScript: the <details> holds the real submit button.
+interface Props {
+	/** The row's id, posted with `action=remove`. */
+	id: number | string;
+	/** What goes, as the button names it: `"How do I pay?"` or a person's name. */
+	what: string;
+}
+
+const { id, what } = Astro.props;
+---
+
+<details class="confirm-remove">
+	<summary>Remove<span class="visually-hidden"> {what}</span></summary>
+	<form method="post">
+		<input type="hidden" name="action" value="remove" />
+		<input type="hidden" name="id" value={id} />
+		<button type="submit" class="button ghost">Yes, remove {what}</button>
+	</form>
+</details>
+
+<style>
+	/* In line with Move up and Move down; the confirm button opens beneath. */
+	.confirm-remove {
+		display: inline-block;
+	}
+
+	.confirm-remove form {
+		margin-top: var(--space-2);
+	}
+</style>

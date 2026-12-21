@@ -1,0 +1,540 @@
+---
+import { VENUE } from "../../lib/site";
+import { env } from "cloudflare:workers";
+import Staff from "../../layouts/Staff.astro";
+import { naira } from "../../lib/money";
+import { roomAvailability } from "../../lib/rooms/rooms";
+import { recordAssistedSale, type SaleField, type SaleInput } from "../../lib/sales/assisted-sale";
+import { checkCode, discountKobo, isCodeRefusal, PROMOTER_LIMITS, typedCode, type AppliedCode, type CodeRefusal } from "../../lib/promoters/promoters";
+import { placesLeft } from "../../lib/sales/places";
+import { getSettings } from "../../lib/settings";
+import { squadsOpen } from "../../lib/squads/open";
+import { SQUAD_SIZE } from "../../lib/squads/squad";
+
+export const prerender = false;
+
+const staff = Astro.locals.staff;
+if (!staff) return Astro.redirect("/signin", 303);
+
+type Field = SaleField;
+
+const MESSAGES: Partial<Record<Field, string>> = {
+	name: "Enter the Guest's name, up to 100 characters.",
+	phone: "Check the phone number: a Nigerian mobile such as 0803 123 4567, or + and the country code.",
+	email: "Check the email address, or leave it empty.",
+	payment: "Choose how the Guest paid you: cash or transfer.",
+	note: "Keep the payment note to 200 characters.",
+	saleId: "This form had expired, so nothing was recorded. Check the details and record the sale again.",
+	plusOneName: "Enter the Plus-One's name, up to 100 characters.",
+	plusOnePhone: "Check the Plus-One's phone number: a Nigerian mobile such as 0803 123 4567, or + and the country code.",
+	plusOneEmail: "Check the Plus-One's email address, or leave it empty.",
+};
+
+// A Promoter Code the Guest gave (docs/specs/promoter-codes.md): the sale counts for that club or group.
+const CODE_MESSAGES: Record<CodeRefusal["reason"], string> = {
+	"code-unknown": "That code is not one we know. Check it with the Guest, or clear it to sell at the full price.",
+	"code-ended": "That code has ended. Clear it to sell at the full price.",
+	"code-used-up": "That code has been used as many times as it can be. Clear it to sell at the full price.",
+};
+
+let values = {
+	saleId: crypto.randomUUID() as string,
+	name: "",
+	phone: "",
+	email: "",
+	payment: "",
+	note: "",
+	mailingList: false,
+	plusOne: false,
+	plusOneName: "",
+	plusOnePhone: "",
+	plusOneEmail: "",
+	room: false,
+	code: "",
+};
+let invalid: Field[] = [];
+let codeProblem: string | null = null;
+let applied: AppliedCode | null = null;
+let codeOnly = false;
+// Record sale was pressed with a code whose price the Rep had not been shown: show it first, record nothing.
+let priceToCheck = false;
+let roomRefused: "rooms-sold-out" | "rooms-closed" | null = null;
+let soldOut = false;
+let onePlaceLeft = false;
+
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	const text = (key: string) => String(form.get(key) ?? "");
+	values = {
+		saleId: text("saleId"),
+		name: text("name"),
+		phone: text("phone"),
+		email: text("email"),
+		payment: text("payment"),
+		note: text("note"),
+		mailingList: form.get("mailingList") === "yes",
+		plusOne: form.get("plusOne") === "yes",
+		plusOneName: text("plusOneName"),
+		plusOnePhone: text("plusOnePhone"),
+		plusOneEmail: text("plusOneEmail"),
+		room: form.get("room") === "yes",
+		code: form.get("intent") === "remove" ? "" : text("code").slice(0, PROMOTER_LIMITS.typed),
+	};
+	// Apply shows the price to collect for the code and Remove code clears it; only
+	// Record sale records, and only at a price the Rep was shown: a code typed or
+	// changed since the last Apply reloads with its price instead, so the cash and
+	// the balance agree.
+	const intent = form.get("intent");
+	priceToCheck = intent !== "apply" && intent !== "remove" && typedCode(values.code) !== typedCode(text("appliedCode"));
+	codeOnly = intent === "apply" || intent === "remove" || priceToCheck;
+}
+
+if (values.code.trim() !== "") {
+	const checked = await checkCode(env.DB, values.code, Date.now());
+	if (checked.ok) applied = checked;
+	else codeProblem = CODE_MESSAGES[checked.reason];
+}
+
+if (Astro.request.method === "POST" && !codeOnly) {
+	const result = await recordAssistedSale(
+		env.DB,
+		{
+			...values,
+			repId: staff.id,
+			payment: values.payment as SaleInput["payment"],
+			plusOne: values.plusOne
+				? { name: values.plusOneName, phone: values.plusOnePhone, email: values.plusOneEmail }
+				: null,
+		},
+		Date.now(),
+	);
+	if (result.ok) return Astro.redirect(`/rep/sales/${result.registrationId}?recorded=1`, 303);
+
+	Astro.response.status = 422;
+	if (result.reason === "sold-out") soldOut = true;
+	else if (result.reason === "one-place-left") onePlaceLeft = true;
+	else if (result.reason === "rooms-sold-out" || result.reason === "rooms-closed") roomRefused = result.reason;
+	else if (isCodeRefusal(result)) {
+		applied = null;
+		codeProblem = CODE_MESSAGES[result.reason];
+	} else invalid = result.fields;
+	// A refused sale wrote nothing; a fresh id keeps an expired form from blocking the retry.
+	if (invalid.includes("saleId")) values.saleId = crypto.randomUUID();
+}
+
+const settings = await getSettings(env.DB);
+const left = await placesLeft(env.DB, Date.now());
+const errorId = (field: Field) => (invalid.includes(field) ? `${field}-error` : undefined);
+// A Plus-One takes a second Place, so it is offered only while two are free.
+const offerPlusOne = left >= 2;
+const rooms = await roomAvailability(env.DB, Date.now());
+// What the Rep collects for the Ticket: the price less any code's discount; a room is never discounted.
+const ticketKobo = settings.priceKobo - (applied ? discountKobo(settings.priceKobo, applied.percent) : 0);
+---
+
+<Staff title="Assisted Sale">
+	<h1>Assisted Sale</h1>
+	<p class="muted">
+		{left} of {settings.capacity} Places left. Collect {naira(ticketKobo)} in cash or by transfer before you
+		record the sale.
+	</p>
+	<p><a href="/rep/sales">Your sales and what you owe</a></p>
+	{
+		// A Squad needs 5 Places, so it is offered only while 5 are free.
+		squadsOpen(settings, Date.now()) && left >= SQUAD_SIZE && (
+			<p>
+				Selling to five friends together? <a href="/rep/squad">Record a Squad of 5</a> for {naira(settings.squadPriceKobo)}.
+			</p>
+		)
+	}
+
+	{
+		soldOut && (
+			<p class="notice" data-kind="error" role="alert" data-error-summary tabindex="-1">
+				Sold Out: every Place is taken or held, so this sale was not recorded. Give the Guest their money back.
+			</p>
+		)
+	}
+	{
+		onePlaceLeft && (
+			<p class="notice" data-kind="error" role="alert" data-error-summary tabindex="-1">
+				Only one Place is left, so this sale was not recorded: there is no Place for a Plus-One. Record the Guest
+				alone, or give the Guest their money back.
+			</p>
+		)
+	}
+	{
+		roomRefused && (
+			<p class="notice" data-kind="error" role="alert" data-error-summary tabindex="-1">
+				{roomRefused === "rooms-sold-out"
+					? "Rooms Sold Out: the last room has gone, so this sale was not recorded. Record it without a room and give back the room money."
+					: "The Room Cut-off has passed, so this sale was not recorded. Record it without a room and give back the room money."}
+			</p>
+		)
+	}
+	{
+		codeProblem && Astro.request.method === "POST" && (!codeOnly || priceToCheck) && (
+			<p class="notice" data-kind="error" role="alert" data-error-summary tabindex="-1">
+				The sale was not recorded. {codeProblem}
+			</p>
+		)
+	}
+	{
+		invalid.length > 0 && (
+			<div class="notice" data-kind="error" role="alert" data-error-summary tabindex="-1">
+				<p>The sale was not recorded.</p>
+				<ul>
+					{invalid.map((field) => (
+						<li>{MESSAGES[field]}</li>
+					))}
+				</ul>
+			</div>
+		)
+	}
+
+	{
+		priceToCheck && applied && (
+			<p class="notice" data-kind="error" role="alert" data-error-summary tabindex="-1">
+				The sale was not recorded yet. With code {applied.code}, collect {naira(ticketKobo)}, then press Record sale again.
+			</p>
+		)
+	}
+
+	<form method="post" class="stack sale" novalidate>
+		{/* First in the form, so Enter records the sale rather than pressing Apply. */}
+		<button type="submit" class="visually-hidden" tabindex="-1" aria-hidden="true">Record sale</button>
+		<input type="hidden" name="saleId" value={values.saleId} />
+		<input type="hidden" name="appliedCode" value={applied?.code ?? ""} />
+
+		<label>
+			Guest's name
+			<input
+				name="name"
+				value={values.name}
+				autocomplete="off"
+				required
+				maxlength="100"
+				aria-invalid={invalid.includes("name") ? "true" : undefined}
+				aria-describedby={errorId("name")}
+			/>
+		</label>
+		{invalid.includes("name") && <p id="name-error" class="field-error">{MESSAGES.name}</p>}
+
+		<label>
+			Phone
+			<input
+				name="phone"
+				type="tel"
+				inputmode="tel"
+				value={values.phone}
+				autocomplete="off"
+				required
+				aria-invalid={invalid.includes("phone") ? "true" : undefined}
+				aria-describedby={errorId("phone") ?? "phone-hint"}
+			/>
+		</label>
+		{
+			invalid.includes("phone") ? (
+				<p id="phone-error" class="field-error">
+					{MESSAGES.phone}
+				</p>
+			) : (
+				<p id="phone-hint" class="hint">
+					After you record the sale, you send the Ticket to this number on WhatsApp.
+				</p>
+			)
+		}
+
+		<label>
+			Email (optional)
+			<input
+				name="email"
+				type="email"
+				inputmode="email"
+				value={values.email}
+				autocomplete="off"
+				maxlength="254"
+				aria-invalid={invalid.includes("email") ? "true" : undefined}
+				aria-describedby={errorId("email") ?? "email-hint"}
+			/>
+		</label>
+		{
+			invalid.includes("email") ? (
+				<p id="email-error" class="field-error">
+					{MESSAGES.email}
+				</p>
+			) : (
+				<p id="email-hint" class="hint">
+					If you add one, the Ticket is emailed here too.
+				</p>
+			)
+		}
+
+		<fieldset aria-invalid={invalid.includes("payment") ? "true" : undefined} aria-describedby={errorId("payment")}>
+			<legend>Paid by</legend>
+			<label class="choice">
+				<input type="radio" name="payment" value="cash" checked={values.payment === "cash"} required />
+				Cash
+			</label>
+			<label class="choice">
+				<input type="radio" name="payment" value="transfer" checked={values.payment === "transfer"} />
+				Transfer
+			</label>
+		</fieldset>
+		{invalid.includes("payment") && <p id="payment-error" class="field-error">{MESSAGES.payment}</p>}
+
+		<label>
+			Payment note (optional)
+			<input
+				name="note"
+				value={values.note}
+				autocomplete="off"
+				maxlength="200"
+				aria-invalid={invalid.includes("note") ? "true" : undefined}
+				aria-describedby={errorId("note") ?? "note-hint"}
+			/>
+		</label>
+		{
+			invalid.includes("note") ? (
+				<p id="note-error" class="field-error">
+					{MESSAGES.note}
+				</p>
+			) : (
+				<p id="note-hint" class="hint">
+					For example, whose account the transfer came from.
+				</p>
+			)
+		}
+
+		{
+			offerPlusOne ? (
+				<fieldset class="plus-one">
+					<legend>Plus-One</legend>
+					<label class="choice">
+						<input type="checkbox" name="plusOne" value="yes" checked={values.plusOne} />
+						Add a Plus-One
+					</label>
+					<p class="hint">Included in the Guest's price. They get their own Ticket and take a second Place.</p>
+					<div class="plus-one-fields stack">
+						<label>
+							Plus-One's name
+							<input
+								name="plusOneName"
+								value={values.plusOneName}
+								autocomplete="off"
+								maxlength="100"
+								aria-invalid={invalid.includes("plusOneName") ? "true" : undefined}
+								aria-describedby={errorId("plusOneName")}
+							/>
+						</label>
+						{invalid.includes("plusOneName") && (
+							<p id="plusOneName-error" class="field-error">
+								{MESSAGES.plusOneName}
+							</p>
+						)}
+
+						<label>
+							Plus-One's phone
+							<input
+								name="plusOnePhone"
+								type="tel"
+								inputmode="tel"
+								value={values.plusOnePhone}
+								autocomplete="off"
+								aria-invalid={invalid.includes("plusOnePhone") ? "true" : undefined}
+								aria-describedby={errorId("plusOnePhone") ?? "plusOnePhone-hint"}
+							/>
+						</label>
+						{invalid.includes("plusOnePhone") ? (
+							<p id="plusOnePhone-error" class="field-error">
+								{MESSAGES.plusOnePhone}
+							</p>
+						) : (
+							<p id="plusOnePhone-hint" class="hint">
+								You send their own Ticket to this number on WhatsApp.
+							</p>
+						)}
+
+						<label>
+							Plus-One's email (optional)
+							<input
+								name="plusOneEmail"
+								type="email"
+								inputmode="email"
+								value={values.plusOneEmail}
+								autocomplete="off"
+								maxlength="254"
+								aria-invalid={invalid.includes("plusOneEmail") ? "true" : undefined}
+								aria-describedby={errorId("plusOneEmail")}
+							/>
+						</label>
+						{invalid.includes("plusOneEmail") && (
+							<p id="plusOneEmail-error" class="field-error">
+								{MESSAGES.plusOneEmail}
+							</p>
+						)}
+					</div>
+				</fieldset>
+			) : (
+				left === 1 && <p class="hint">Only one Place is left, so this sale cannot include a Plus-One.</p>
+			)
+		}
+
+		{
+			rooms.state === "open" ? (
+				<fieldset>
+					<legend>Accommodation</legend>
+					<label class="choice">
+						<input type="checkbox" name="room" value="yes" checked={values.room} />
+						Add a room
+					</label>
+					<p class="hint" id="room-hint">
+						{VENUE.shortName}, night of Saturday 5 December. Adds {naira(rooms.priceKobo)}: collect{" "}
+						{naira(ticketKobo + rooms.priceKobo)} in all. {rooms.left} {rooms.left === 1 ? "room" : "rooms"} left.
+					</p>
+				</fieldset>
+			) : rooms.state === "sold-out" ? (
+				<p class="hint" data-testid="rooms-sold-out">Rooms Sold Out: every room in the Room Block is paid for or held.</p>
+			) : rooms.state === "closed" ? (
+				<p class="hint">Rooms are closed: the Room Cut-off has passed.</p>
+			) : null
+		}
+
+		<fieldset class="code" data-code={applied ? "applied" : codeProblem ? "refused" : undefined}>
+			<legend>Promoter Code (optional)</legend>
+			<div class="code-row">
+				<input
+					name="code"
+					value={values.code}
+					autocomplete="off"
+					autocapitalize="characters"
+					spellcheck="false"
+					maxlength={PROMOTER_LIMITS.typed}
+					aria-label="Promoter Code"
+					aria-invalid={codeProblem ? "true" : undefined}
+					aria-describedby={codeProblem ? "code-error" : "code-hint"}
+				/>
+				<button type="submit" name="intent" value="apply" class="button ghost">Apply</button>
+			</div>
+			{codeProblem ? (
+				<p id="code-error" class="field-error">{codeProblem}</p>
+			) : applied ? (
+				<p id="code-hint" class="hint" role="status">
+					<b>{applied.code}</b>, {applied.name}: {applied.percent}% off the ticket. Collect {naira(ticketKobo)}
+					{rooms.state === "open" && `, or ${naira(ticketKobo + rooms.priceKobo)} with a room`}.
+				</p>
+			) : null}
+			{(applied || codeProblem) && (
+				<button type="submit" name="intent" value="remove" class="button ghost">Remove code</button>
+			)}
+			{!applied && !codeProblem && (
+				<p id="code-hint" class="hint">If the Guest has a club or group's code, enter it and press Apply to see the price.</p>
+			)}
+		</fieldset>
+
+		<fieldset>
+			<legend>Mailing List</legend>
+			<p class="ask">Ask aloud: "Would you like to hear about next year's Fit Africa Fest?"</p>
+			<label class="choice">
+				<input type="checkbox" name="mailingList" value="yes" checked={values.mailingList} />
+				They said yes
+			</label>
+			<p class="hint">Tick only if they said yes.</p>
+		</fieldset>
+
+		<button type="submit" class="button">Record sale</button>
+	</form>
+</Staff>
+
+<style>
+	.sale fieldset {
+		display: grid;
+		gap: var(--space-2);
+		margin: 0;
+		padding: 0;
+		border: 0;
+	}
+
+	.sale legend {
+		margin-bottom: var(--space-2);
+		padding: 0;
+		font-size: var(--text-field-label);
+		font-weight: var(--weight-semibold);
+	}
+
+	.sale .choice {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+		min-height: 44px;
+		font-size: var(--text-body);
+		font-weight: var(--weight-regular);
+	}
+
+	.sale .choice input {
+		width: 22px;
+		height: 22px;
+		min-height: 0;
+		margin: 0;
+		accent-color: var(--color-neon);
+	}
+
+	.sale .hint,
+	.sale .ask,
+	.sale .field-error {
+		margin: calc(-1 * var(--space-2)) 0 0;
+		font-size: var(--text-field-label);
+	}
+
+	.sale .hint {
+		color: var(--color-muted-on-ink);
+	}
+
+	.sale fieldset .hint,
+	.sale fieldset .ask {
+		margin: 0;
+	}
+
+	.sale .ask {
+		font-size: var(--text-body);
+	}
+
+	.sale .field-error {
+		color: var(--color-card);
+		font-weight: var(--weight-semibold);
+	}
+
+	/* The Plus-One's fields show only once "Add a Plus-One" is ticked; no script needed. */
+	.plus-one:not(:has(input[name="plusOne"]:checked)) .plus-one-fields {
+		display: none;
+	}
+
+	.sale [aria-invalid="true"]:not(fieldset) {
+		border-color: var(--color-card);
+		border-width: 2px;
+	}
+
+	.code-row {
+		display: flex;
+		gap: var(--space-3);
+	}
+
+	.code-row input {
+		flex: 1;
+		min-width: 0;
+		text-transform: uppercase;
+	}
+
+	.notice {
+		margin: 0 0 var(--space-5);
+	}
+
+	.notice ul {
+		margin: var(--space-2) 0 0;
+		padding-left: var(--space-5);
+	}
+
+	.notice p {
+		margin: 0;
+	}
+</style>

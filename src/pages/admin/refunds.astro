@@ -1,0 +1,198 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../layouts/Staff.astro";
+import { forbidden } from "../../lib/auth/refusals";
+import { lagosTime } from "../../lib/lagos-time";
+import { naira } from "../../lib/money";
+import { markRefunded, markShareRefunded, refundsDue, type RefundDue } from "../../lib/online/refunds";
+
+export const prerender = false;
+
+const me = Astro.locals.staff;
+if (!me) return Astro.redirect("/signin", 303);
+
+const REASONS: Record<RefundDue["reason"], string> = {
+	late: "Paid after the Hold ended, when the Places had gone or its code was past its limit",
+	cancelled: "Cancelled: the Guest asked for their money back",
+	room: "Paid for a room added later, but the room had gone or rooms had closed",
+	"paid-twice": "Paid twice: the Registration already had its Tickets",
+	"squad-share": "Cancelled Squad member: refund their Squad share only, not the Squad's whole payment",
+};
+
+/**
+ * Which row a form or link means: a payment by its reference, or a Squad
+ * share by its member's Registration, since every share in a Squad has the
+ * Squad's one reference.
+ */
+const keyOf = (r: RefundDue) => (r.reason === "squad-share" ? `share:${r.registrationId}` : r.reference);
+
+let failed: { key: string; message: string; note: string } | null = null;
+
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	const reference = String(form.get("reference") ?? "");
+	const share = String(form.get("share") ?? "");
+	const note = String(form.get("note") ?? "");
+	const key = share ? `share:${share}` : reference;
+	const result = share
+		? await markShareRefunded(env.DB, { registrationId: share, note }, me, Date.now())
+		: await markRefunded(env.DB, { reference, note }, me, Date.now());
+	if (result.ok || result.reason === "already-refunded") {
+		return Astro.redirect(`/admin/refunds?refunded=${encodeURIComponent(key)}`, 303);
+	}
+	if (result.reason === "forbidden") return forbidden();
+	failed = {
+		key,
+		note,
+		message:
+			result.reason === "invalid"
+				? 'Write a note of up to 200 characters, for example "Refunded from the Paystack dashboard".'
+				: `That ${share ? "Squad share" : "payment"} is not on the refund list, so nothing was recorded.`,
+	};
+	Astro.response.status = 422;
+}
+
+const refunds = await refundsDue(env.DB);
+const toDo = refunds.filter((r) => r.refund === null);
+const done = refunds.filter((r) => r.refund !== null);
+const justRefunded = Astro.request.method === "GET" ? refunds.find((r) => keyOf(r) === Astro.url.searchParams.get("refunded")) : undefined;
+---
+
+<Staff title="Refunds">
+	<h1>Refunds</h1>
+	<p class="muted">
+		Online money to send back: payments we could not use, which issued no Ticket or room, and the Squad shares of cancelled Squad members. Refund
+		each from the Paystack dashboard using its reference, then mark it refunded here.
+	</p>
+
+	{
+		justRefunded?.refund && (
+			<p class="notice" data-kind="ok" role="status">
+				Refund recorded for {justRefunded.guestName}, {naira(justRefunded.amountKobo)}.
+			</p>
+		)
+	}
+	{
+		failed && (
+			<p class="notice" data-kind="error" role="alert" data-error-summary tabindex="-1">
+				{failed.message}
+			</p>
+		)
+	}
+
+	<h2>To refund</h2>
+	{toDo.length === 0 && <p>Nothing to refund.</p>}
+	<ul class="refunds" aria-label="To refund">
+		{
+			toDo.map((r) => (
+				<li>
+					<strong>
+						{r.guestName}, {naira(r.amountKobo)}
+					</strong>
+					<span>{REASONS[r.reason]}</span>
+					<span>
+						Paystack reference <code>{r.reference}</code>
+					</span>
+					<span>
+						<a href={`tel:+${r.guestPhone}`}>+{r.guestPhone}</a>
+						{r.guestEmail && (
+							<>
+								{" · "}
+								<a href={`mailto:${r.guestEmail}`}>{r.guestEmail}</a>
+							</>
+						)}
+					</span>
+					{r.reason === "squad-share" && r.payerEmail && (
+						<span>
+							Paid by the Squad Lead, <a href={`mailto:${r.payerEmail}`}>{r.payerEmail}</a>, for the whole Squad.
+						</span>
+					)}
+					{r.reason !== "squad-share" && r.payerEmail && r.payerEmail.toLowerCase() !== r.guestEmail && (
+						<span>
+							Paystack has the payer as <a href={`mailto:${r.payerEmail}`}>{r.payerEmail}</a>, not the Guest's current
+							email.
+						</span>
+					)}
+					<span class="muted">Paid {lagosTime(r.paidAt)}</span>
+					<form method="post" class="mark-refunded">
+						<input type="hidden" name="reference" value={r.reference} />
+						{r.reason === "squad-share" && <input type="hidden" name="share" value={r.registrationId} />}
+						<label>
+							Note
+							<input
+								name="note"
+								required
+								maxlength="200"
+								autocomplete="off"
+								placeholder="Refunded from the Paystack dashboard"
+								value={failed?.key === keyOf(r) ? failed.note : ""}
+								aria-invalid={failed?.key === keyOf(r) ? "true" : undefined}
+							/>
+						</label>
+						<button type="submit" class="button">Mark refunded</button>
+					</form>
+				</li>
+			))
+		}
+	</ul>
+
+	{
+		done.length > 0 && (
+			<>
+				<h2>Refunded</h2>
+				<ul class="refunds" aria-label="Refunded">
+					{done.map((r) => (
+						<li>
+							<strong>
+								{r.guestName}, {naira(r.amountKobo)}
+							</strong>
+							{r.reason === "squad-share" && <span>Squad share of the Squad's payment</span>}
+							<span>
+								Paystack reference <code>{r.reference}</code>
+							</span>
+							<span>{r.refund!.note}</span>
+							<span class="muted">
+								Refunded by {r.refund!.byName}, {lagosTime(r.refund!.at)}
+							</span>
+						</li>
+					))}
+				</ul>
+			</>
+		)
+	}
+
+</Staff>
+
+<style>
+	.refunds {
+		display: grid;
+		gap: var(--space-4);
+		padding: 0;
+		list-style: none;
+	}
+
+	.refunds li {
+		display: grid;
+		gap: var(--space-1);
+		padding-bottom: var(--space-4);
+		border-bottom: 1px solid var(--color-line-on-ink);
+		overflow-wrap: anywhere;
+	}
+
+	.mark-refunded {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: end;
+		gap: var(--space-3);
+		margin-top: var(--space-2);
+	}
+
+	.mark-refunded label {
+		flex: 1 1 16rem;
+	}
+
+	[aria-invalid="true"] {
+		border-color: var(--color-card);
+		border-width: 2px;
+	}
+</style>

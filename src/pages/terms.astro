@@ -1,0 +1,263 @@
+---
+import { env } from "cloudflare:workers";
+import { PUBLIC_PAGE_CACHE } from "../lib/edge-cache";
+import { THE_SWEAT } from "../lib/event";
+import { spokenTime } from "../lib/lagos-time";
+import { naira } from "../lib/money";
+import { getSettings } from "../lib/settings";
+import { CONTACT_EMAIL, VENUE } from "../lib/site";
+import { lastDayBefore } from "../lib/stay";
+import Public from "../layouts/Public.astro";
+
+// Terms and Privacy, drafted from the spec (docs/specs/fit-africa-fest.md:
+// Decisions > Changes, Mailing List and retention, Payment gateway; Design >
+// Data retention; ADR 0009 for keeping details) and the Nigeria Data Protection Act 2023. Copy is Opeyemi's
+// to edit. The policy defaults here (controller, contact address, 18 and over,
+// workouts at your own risk, conduct, photos, late-payment
+// refunds, room list fields) need the Organising
+// Committee's sign-off before 1 November: see docs/go-live-inputs.md.
+
+export const prerender = false;
+Astro.response.headers.set("Cache-Control", PUBLIC_PAGE_CACHE);
+
+const settings = await getSettings(env.DB);
+const price = naira(settings.priceKobo);
+const changeDay = lastDayBefore(settings.changeDeadlineAt);
+const roomDay = settings.roomCutoffAt === null ? null : lastDayBefore(settings.roomCutoffAt);
+const mailto = `mailto:${CONTACT_EMAIL}`;
+---
+
+<Public
+	title="Terms and Privacy · Fit Africa Fest"
+	description="The terms of a Fit Africa Fest ticket (18 and over only, name changes until 28 November 2026) and how we use and keep your details, including the Mailing List."
+	shareImage="terms"
+	shareImageAlt="Fit Africa Fest Terms and Privacy"
+	light
+>
+	<section class="sec page">
+		<div class="wrap">
+			<div class="head"><h1 class="disp">Terms and Privacy</h1></div>
+			<p class="lead">
+				The short version: entry is for people aged 18 and over, and names can change until {changeDay}. We keep your details
+				after the festival, and we tell you about future editions only if you join the Mailing List.
+			</p>
+
+			<nav class="toc" aria-label="On this page">
+				<a href="#terms">Terms</a>
+				<a href="#privacy">Privacy</a>
+			</nav>
+
+			<article id="terms" class="doc">
+				<h2 class="title">Terms</h2>
+
+				<h3>Who runs it</h3>
+				<p>
+					Fit Africa Fest is run by the Organising Committee of Fit Africa Fest, a business name registered with the Corporate
+					Affairs Commission. When you buy a ticket, your agreement is with the Organising Committee.
+				</p>
+				<p>Questions about anything on this page: <a href={mailto}>{CONTACT_EMAIL}</a>.</p>
+
+				<h3>Your ticket</h3>
+				<p>
+					A ticket is one named person's entry to Fit Africa Fest on Saturday 5 December 2026 at {VENUE.name}, {VENUE.area}. It is
+					shown as a QR code on its own page, and checks in once at the gate.
+				</p>
+				<p>
+					One payment of {price} covers you and one Plus-One you name, and the price is the same if you come alone. Each of you gets
+					your own ticket. You can pay online, or pay a Rep, a member of the Organising Committee who sells in person.
+				</p>
+				<p>
+					If your online payment is confirmed after the last place has gone, you get your money back: our finance lead returns that
+					payment to you.
+				</p>
+
+				<h3>The Free Workout Pass</h3>
+				<p>
+					A Free Workout Pass is free. It is one named person's entry to the Morning Workout on Saturday 5 December 2026, from
+					{spokenTime(THE_SWEAT.accreditationAt)} until {spokenTime(THE_SWEAT.endsAt)}. It does not get you into the after party, and it takes none of
+					the places that tickets sell. Each phone number or email address gets one Free Workout Pass for an adult.
+				</p>
+				<p>
+					The Morning Workout is open to anyone aged 13 and over. A child aged 13 to 17 is signed up by their parent or guardian, who gives their own phone and
+					email and confirms they are the child's parent or guardian.
+				</p>
+
+				<h3>18 and over for the after party</h3>
+				<p>
+					The after party serves alcohol, so everyone with a ticket, Plus-Ones included, must be 18 or over. The gate may ask for
+					photo ID.
+				</p>
+
+				<h3>Changes</h3>
+				<p>
+					Until the end of {changeDay} (the Change Deadline), the Organising Committee can change a Guest's or Plus-One's name,
+					phone or email. It can also add or swap a Plus-One, or swap in someone new for a Guest who has sold their place. A swapped
+					person gets a new ticket link and the old one stops working. After that, tickets are final. You cannot make changes on the
+					site yourself: email <a href={mailto}>{CONTACT_EMAIL}</a>, or ask the Rep who sold you your ticket.
+				</p>
+				<p>
+					A Deluxe Suite can be added or changed until {roomDay ?? "the last day the hotel sets, shown on the Accommodation page"}{roomDay ? " (the Room Cut-off)" : ""}.
+				</p>
+
+				<h3>Accommodation</h3>
+				<p>
+					A Deluxe Suite is for the night of Saturday 5 December at the venue, and sleeps two: you and your Plus-One. There is one suite per
+					booking, and it needs a ticket. Suites come from a block the Organising Committee has secured with the hotel, so they can run
+					out.
+				</p>
+
+				<h3>The workouts</h3>
+				<p>
+					You take part in the workouts at your own risk, so go at a pace that suits you. If you have a health condition or an
+					injury, or you are pregnant, tell a member of staff before your first session.
+				</p>
+
+				<h3>At the gate and on the day</h3>
+				<p>
+					Each ticket and each Free Workout Pass checks in once, and the first scan counts. Keep your link to yourself: if someone uses a
+					forwarded copy first, it has already been used. Your wristband shows whether you are a Guest, a Plus-One or here for the
+					Morning Workout.
+				</p>
+				<p>
+					Look out for each other and drink responsibly. The Organising Committee and the hotel can refuse entry, or ask someone to
+					leave, if their behaviour puts other people at risk.
+				</p>
+
+				<h3>Photos and video</h3>
+				<p>
+					We take photos and video on the day. By buying or using a ticket, you agree that we can photograph and film you, and use
+					those photos and videos to promote Fit Africa Fest, including future editions.
+				</p>
+				<p>
+					If you do not want that, email <a href={mailto}>{CONTACT_EMAIL}</a>. We will not share anything in which you can be
+					recognised, and we will take down anything we have already shared.
+				</p>
+			</article>
+
+			<article id="privacy" class="doc">
+				<h2 class="title">Privacy</h2>
+
+				<h3>Who looks after your details</h3>
+				<p>
+					The Organising Committee of Fit Africa Fest is the data controller for what this site collects, under the Nigeria Data
+					Protection Act 2023. Write to <a href={mailto}>{CONTACT_EMAIL}</a> about anything here.
+				</p>
+
+				<h3>What we collect</h3>
+				<ul>
+					<li>For a Guest: name, phone and email. Email is optional when you buy through a Rep.</li>
+					<li>For a Plus-One: name and phone, and email if you give one.</li>
+					<li>
+						For a Free Workout Pass: the name of the person coming, and a phone and email, which are the parent's or guardian's for a child
+						aged 13 to 17.
+					</li>
+					<li>Whether you booked a Deluxe Suite, and the payment reference and amount.</li>
+					<li>Your Mailing List answer, with when and how you gave it.</li>
+					<li>From the Partners form: what you send us.</li>
+				</ul>
+				<p>Paystack takes online payments, so we never see your card or bank details.</p>
+
+				<h3>What we use it for</h3>
+				<p>
+					To issue and send your ticket or Free Workout Pass, to check you in on the day, to give the hotel its room list if you book a Deluxe Suite,
+					and to contact you about this year's Fit Africa Fest, including the after party. We need these details to give you what you paid for. Partner enquiries are
+					used only to reply.
+				</p>
+				<p>The Mailing List is the one thing we use your details for only because you said yes to it.</p>
+
+				<h3>Who else handles it</h3>
+				<ul>
+					<li>Paystack, for online payments.</li>
+					<li>Resend, which sends ticket emails, and WhatsApp, for ticket messages.</li>
+					<li>Cloudflare, which hosts this site, checks forms for bots and counts visits without cookies.</li>
+					<li>{VENUE.name}, which gets the name and phone number of each Guest who books a Deluxe Suite.</li>
+				</ul>
+				<p>Some of these companies store data outside Nigeria, and each gets only what its job needs.</p>
+				<p>
+					Inside the Organising Committee, a Rep sees only their own sales. The phones at the gate hold only names, ticket codes and
+					the last four digits of each phone number.
+				</p>
+
+				<h3>The Mailing List</h3>
+				<p>
+					The Mailing List is for hearing about future editions of Fit Africa Fest. You join only if you choose to: the box on the
+					Register form starts unticked, and a Rep ticks it only if you say yes. A Plus-One decides for themselves, on their own ticket
+					page. In a Squad, the box on the Squad form covers only the Squad Lead, and each of the other four members decides for
+					themselves on their own ticket page. You can leave at any time by emailing <a href={mailto}>{CONTACT_EMAIL}</a>.
+				</p>
+
+				<h3>How long we keep your details</h3>
+				<p>
+					We keep the details of every Guest, Plus-One and Free Workout Pass holder after the festival, as the record of who came to
+					Fit Africa Fest 2026. We told attendees this after the festival.
+				</p>
+				<p>
+					We keep them for as long as the Organising Committee runs Fit Africa Fest, or until you ask us to delete them, whichever
+					comes first.
+				</p>
+				<p>We tell you about future editions only if you are on the Mailing List. Partner enquiries are kept too, and used only to reply.</p>
+
+				<h3>Your details, your call</h3>
+				<p>
+					To see, correct or delete what we hold about you, to leave the Mailing List, or to object to how we use your details,
+					email <a href={mailto}>{CONTACT_EMAIL}</a> or ask the Rep who sold you your ticket.
+				</p>
+				<p>If you are unhappy with how we handle your details, you can complain to the Nigeria Data Protection Commission.</p>
+			</article>
+		</div>
+	</section>
+</Public>
+
+<style>
+	.page {
+		padding-top: calc(var(--space-9) + var(--space-7));
+	}
+
+	.toc {
+		display: flex;
+		gap: var(--space-5);
+		margin-top: var(--space-5);
+		font-weight: var(--weight-semibold);
+	}
+
+	.toc a {
+		min-height: 44px;
+		display: inline-flex;
+		align-items: center;
+	}
+
+	.doc {
+		margin-top: var(--space-8);
+		padding-top: var(--space-6);
+		border-top: 2px solid var(--color-ink);
+		max-width: 68ch;
+		scroll-margin-top: var(--space-9);
+	}
+
+	.title {
+		font-family: var(--font-display);
+		font-weight: var(--weight-regular);
+		font-size: var(--text-title);
+		line-height: 0.95;
+		text-transform: uppercase;
+	}
+
+	h3 {
+		margin-top: var(--space-6);
+		font-size: 18px;
+		font-weight: var(--weight-heavy);
+	}
+
+	p,
+	ul {
+		margin-top: var(--space-3);
+	}
+
+	ul {
+		padding-left: var(--space-5);
+	}
+
+	li + li {
+		margin-top: var(--space-2);
+	}
+</style>

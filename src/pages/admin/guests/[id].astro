@@ -1,0 +1,630 @@
+---
+import { env } from "cloudflare:workers";
+import RoomLater from "../../../components/staff/RoomLater.astro";
+import Staff from "../../../layouts/Staff.astro";
+import { forbidden } from "../../../lib/auth/refusals";
+import { cancelRegistration, type CancelField } from "../../../lib/admin/cancel";
+import {
+	addPlusOne,
+	changeContact,
+	renameGuest,
+	renamePlusOne,
+	swapGuest,
+	swapPlusOne,
+	type ContactField,
+	type Refusal,
+} from "../../../lib/admin/changes";
+import { squadOf } from "../../../lib/admin/squads";
+import { linkOrigin } from "../../../lib/auth/link-origin";
+import { lagosTime } from "../../../lib/lagos-time";
+import { naira } from "../../../lib/money";
+import { paystackFrom } from "../../../lib/online/paystack";
+import { addRoom, removeRoom, type RoomChangeRefusal } from "../../../lib/rooms/changes";
+import { pendingRoomLink, recordRoomSale, startRoomPayment } from "../../../lib/rooms/later";
+import { roomAvailability } from "../../../lib/rooms/rooms";
+import { lastDayBefore } from "../../../lib/stay";
+import { saleFor } from "../../../lib/sales/assisted-sale";
+import type { PlusOneField } from "../../../lib/sales/plus-one";
+import { ticketMessage, ticketUrl, whatsappShareLink } from "../../../lib/sales/whatsapp";
+import { getSettings } from "../../../lib/settings";
+import { VENUE } from "../../../lib/site";
+import "../../../styles/admin-content.css";
+
+export const prerender = false;
+
+const me = Astro.locals.staff;
+if (!me) return Astro.redirect("/signin", 303);
+
+const id = Astro.params.id ?? "";
+const notFound = () => new Response("Not found", { status: 404 });
+// A cancelled Registration keeps its page, read-only, so the cancellation can be found again.
+const found = (await saleFor(env.DB, id, me))?.status;
+if (found !== "paid" && found !== "cancelled") return notFound();
+
+type PersonAction =
+	| "rename-guest"
+	| "contact-guest"
+	| "swap-guest"
+	| "rename-plus-one"
+	| "contact-plus-one"
+	| "add-plus-one"
+	| "swap-plus-one";
+type RoomAction = "add-room" | "remove-room";
+type Action = PersonAction | RoomAction | "cancel";
+const ACTIONS: Action[] = [
+	"rename-guest",
+	"contact-guest",
+	"swap-guest",
+	"rename-plus-one",
+	"contact-plus-one",
+	"add-plus-one",
+	"swap-plus-one",
+	"add-room",
+	"remove-room",
+	"cancel",
+];
+
+const DONE: Record<Action, string> = {
+	"rename-guest": "Guest's name changed. Their Ticket link stays the same.",
+	"contact-guest": "Guest's phone and email saved. A Ticket email still waiting now goes to the new address. To send one now, use Resend on the Sale page.",
+	"swap-guest": "Guest swapped. Send the new Guest their Ticket: the old link no longer works.",
+	"rename-plus-one": "Plus-One's name changed. Their Ticket link stays the same.",
+	"contact-plus-one": "Plus-One's phone and email saved. A Ticket email still waiting now goes to the new address. To send one now, use Resend on the Sale page.",
+	"add-plus-one": "Plus-One added. Send them their Ticket.",
+	"swap-plus-one": "Plus-One swapped. Send the new Plus-One their Ticket: the old link no longer works.",
+	"add-room": "Room added. Their Ticket now shows the room, and it is on the room list.",
+	"remove-room": "Room removed and given back to the Room Block. Nothing is refunded.",
+	// The cancelled notice at the top says it all, so no second message.
+	cancel: "",
+};
+// A Plus-One has a Ticket too, and both show the room.
+const ROOM_ADDED_WITH_PLUS_ONE = "Room added. Their Tickets now show the room, and it is on the room list.";
+
+const FIELD_MESSAGES: Record<PlusOneField | ContactField | CancelField | "name", string> = {
+	name: "Enter a name of up to 100 characters.",
+	phone: "Enter the phone number, for example 0803 123 4567.",
+	email: "Enter a valid email address. It can be empty only for a Guest who bought through a Rep, a Squad member other than the Squad Lead, or a Plus-One.",
+	plusOneName: "Enter the Plus-One's name, up to 100 characters.",
+	plusOnePhone: "Enter the Plus-One's phone number, for example 0803 123 4567.",
+	plusOneEmail: "Enter a valid email address, or leave it empty.",
+	note: "Write a note of up to 200 characters: who asked, and how.",
+	confirm: "Tick the box to confirm the Tickets should stop working.",
+};
+
+const settings = await getSettings(env.DB);
+const lastMoment = lagosTime(settings.changeDeadlineAt - 1);
+
+const REFUSALS: Record<Exclude<Refusal, "forbidden" | "not-found">, string> = {
+	closed: `The Change Deadline passed at ${lastMoment}, so nothing changed.`,
+	"sold-out": "No Place is free for a Plus-One, so nothing changed.",
+	"has-plus-one": "This Guest already has a Plus-One, so nothing changed. Swap them instead.",
+	"no-plus-one": "This Guest has no Plus-One, so nothing changed.",
+	squad: "A Squad member cannot have a Plus-One, so nothing changed.",
+	committee: "A Committee Guest cannot have a Plus-One, so nothing changed.",
+};
+
+const roomLastDay = settings.roomCutoffAt === null ? null : lastDayBefore(settings.roomCutoffAt);
+const ROOM_REFUSALS: Record<Exclude<RoomChangeRefusal, "forbidden" | "not-found">, string> = {
+	closed: roomLastDay
+		? `Rooms closed after ${roomLastDay}, so nothing changed.`
+		: "Rooms are not on offer: set the room price and the Room Block in Settings first.",
+	"rooms-sold-out": "Rooms Sold Out: every room in the Room Block is paid for or held, so nothing changed.",
+	"has-room": "This Registration already has a room, so nothing changed.",
+	"no-room": "This Registration has no room, so nothing changed.",
+};
+
+let failed: { action: Action; messages: string[]; fields: string[] } | null = null;
+let kept = { name: "", phone: "", email: "", plusOneName: "", plusOnePhone: "", plusOneEmail: "", note: "" };
+
+const paystack = paystackFrom(env);
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	const text = (key: string) => String(form.get(key) ?? "");
+	// A room added later (#11): a Paystack link for the Guest, or the room paid to this Admin for their own sale.
+	if (text("action") === "room-link" || text("action") === "room-sale") {
+		const result =
+			text("action") === "room-link"
+				? paystack === null
+					? ({ ok: false, reason: "unavailable" } as const)
+					: await startRoomPayment(env.DB, paystack, id, me, linkOrigin(env.SITE_URL, Astro.url), Date.now())
+				: await recordRoomSale(env.DB, id, { payment: text("payment") as "cash", note: text("note") }, me, Date.now());
+		if (!result.ok && (result.reason === "forbidden" || result.reason === "not-found")) {
+			return forbidden();
+		}
+		const outcome = result.ok ? (text("action") === "room-link" ? "link-made" : "sold") : result.reason;
+		return Astro.redirect(`/admin/guests/${id}?room=${outcome}#room-later`, 303);
+	}
+	const action = text("action") as Action;
+	if (!ACTIONS.includes(action)) return new Response("Bad request", { status: 400 });
+	kept = {
+		name: text("name"),
+		phone: text("phone"),
+		email: text("email"),
+		plusOneName: text("plusOneName"),
+		plusOnePhone: text("plusOnePhone"),
+		plusOneEmail: text("plusOneEmail"),
+		note: text("note"),
+	};
+	const contact = { phone: kept.phone, email: kept.email };
+	const guest = { name: kept.name, phone: kept.phone, email: kept.email };
+	const plusOne = { name: kept.plusOneName, phone: kept.plusOnePhone, email: kept.plusOneEmail };
+	const now = Date.now();
+
+	if (action === "cancel") {
+		const result = await cancelRegistration(env.DB, id, { note: kept.note, confirmed: text("confirm") === "yes" }, me, now);
+		if (result.ok) return Astro.redirect(`/admin/guests/${id}?done=cancel`, 303);
+		if (result.reason === "forbidden") return forbidden();
+		if (result.reason === "not-found") return notFound();
+		failed =
+			result.reason === "invalid"
+				? { action, fields: result.fields, messages: result.fields.map((f) => FIELD_MESSAGES[f]) }
+				: { action, fields: [], messages: ["This Registration was already cancelled."] };
+	} else if (action === "add-room" || action === "remove-room") {
+		const result = action === "add-room" ? await addRoom(env.DB, id, me, now) : await removeRoom(env.DB, id, me, now);
+		if (result.ok) return Astro.redirect(`/admin/guests/${id}?done=${action}`, 303);
+		if (result.reason === "forbidden") return forbidden();
+		if (result.reason === "not-found") return notFound();
+		failed = { action, fields: [], messages: [ROOM_REFUSALS[result.reason]] };
+	} else {
+		const change = {
+			"rename-guest": () => renameGuest(env.DB, id, kept.name, me, now),
+			"contact-guest": () => changeContact(env.DB, id, "guest", contact, me, now),
+			"swap-guest": () => swapGuest(env.DB, id, guest, me, now),
+			"rename-plus-one": () => renamePlusOne(env.DB, id, kept.name, me, now),
+			"contact-plus-one": () => changeContact(env.DB, id, "plus_one", contact, me, now),
+			"add-plus-one": () => addPlusOne(env.DB, id, plusOne, me, now),
+			"swap-plus-one": () => swapPlusOne(env.DB, id, plusOne, me, now),
+		}[action];
+		const result = await change();
+
+		if (result.ok) return Astro.redirect(`/admin/guests/${id}?done=${action}`, 303);
+		if (result.reason === "forbidden") return forbidden();
+		if (result.reason === "not-found") return notFound();
+		if (result.reason === "invalid") {
+			const fields: (PlusOneField | ContactField | "name")[] = result.fields;
+			failed = { action, fields, messages: fields.map((f) => FIELD_MESSAGES[f]) };
+		} else {
+			failed = { action, fields: [], messages: [REFUSALS[result.reason]] };
+		}
+	}
+	Astro.response.status = 422;
+}
+
+const sale = (await saleFor(env.DB, id, me))!;
+const squad = await squadOf(env.DB, id);
+// Email is required for an online Guest, except a Squad member other than the Lead.
+const emailOptional = sale.channel === "assisted" || (squad !== null && !squad.lead);
+// A Squad has no Plus-Ones (ADR 0007), so a member's page offers none.
+const plusOnesAllowed = squad === null && !sale.committee;
+const origin = linkOrigin(env.SITE_URL, Astro.url);
+const live = sale.cancellation === null;
+const open = live && Date.now() < settings.changeDeadlineAt;
+// Display only: the room writes check the Room Cut-off and the Room Block themselves.
+const roomsChangeable =
+	live &&
+	!sale.committee &&
+	settings.roomPriceKobo !== null && (settings.roomBlock ?? 0) > 0 && (settings.roomCutoffAt === null || Date.now() < settings.roomCutoffAt);
+const done = Astro.request.method === "GET" ? (Astro.url.searchParams.get("done") as Action | null) : null;
+const plusOne = sale.plusOne && {
+	...sale.plusOne,
+	link: ticketUrl(origin, sale.plusOne.ticketCode),
+};
+// A cancelled Registration's Tickets no longer work, so nothing links or sends them.
+const plusOneWhatsapp =
+	live && plusOne?.phone && whatsappShareLink(plusOne.phone, ticketMessage(plusOne.name, plusOne.link));
+const guestLink = live && sale.ticketCode && ticketUrl(origin, sale.ticketCode);
+const rooms = await roomAvailability(env.DB, Date.now());
+const pending = sale.room ? null : await pendingRoomLink(env.DB, id);
+
+const value = (action: Action, key: keyof typeof kept, fallback: string) => (failed?.action === action ? kept[key] : fallback);
+const isInvalid = (action: Action, field: string) => (failed?.action === action && failed.fields.includes(field) ? "true" : undefined);
+---
+
+<Staff title={sale.guestName}>
+	<p><a href="/admin/people?type=tickets">People</a></p>
+	<h1>{sale.guestName}</h1>
+	{
+		sale.cancellation ? (
+			<p class="notice" data-kind="error" role="status" data-testid="cancelled">
+				Cancelled for a refund on {lagosTime(sale.cancellation.at)} by {sale.cancellation.byName}: {sale.cancellation.note.replace(/[.!?]$/, "")}.{" "}
+				{sale.plusOne ? "Both Tickets no longer work, and both Places are back on sale." : "The Ticket no longer works, and the Place is back on sale."}{" "}
+				{sale.channel === "online"
+					? squad
+						? `Their ${naira(sale.amountKobo)} Squad share is on the Refunds list for the finance lead.`
+						: "The payment is on the Refunds list for the finance lead."
+					: sale.committee
+						? "A Committee Guest paid nothing, so there is nothing to refund."
+						: "The finance lead returns the money; the Rep still owes what they collected."}
+			</p>
+		) : (
+			<p class="muted">
+				{open
+					? `Names, phones, emails${plusOnesAllowed ? " and Plus-Ones" : ""} can change until ${lastMoment}.`
+					: `The Change Deadline passed at ${lastMoment}, so names, phones, emails${plusOnesAllowed ? " and Plus-Ones" : ""} can no longer change.`}
+			</p>
+		)
+	}
+
+	<p>
+		<a href={`/rep/sales/${id}`}>Sale page</a>: {live ? "WhatsApp buttons, email and WhatsApp status, and Resend." : "how it was paid."}
+	</p>
+
+	{
+		done && DONE[done] && (
+			<p class="notice" data-kind="ok" role="status">
+				{done === "add-room" && sale.plusOne ? ROOM_ADDED_WITH_PLUS_ONE : DONE[done]}
+			</p>
+		)
+	}
+	{
+		failed && (
+			<div class="notice" data-kind="error" role="alert" data-error-summary tabindex="-1">
+				<p>Nothing was changed.</p>
+				<ul>
+					{failed.messages.map((m) => (
+						<li>{m}</li>
+					))}
+				</ul>
+			</div>
+		)
+	}
+
+	{
+		squad && (
+			<p data-testid="squad">
+				{squad.lead ? "Squad Lead of " : "Member of "}
+				<a href={`/admin/squads#squad-${squad.id}`}>{squad.name}</a>, a Squad of five Guests with no Plus-Ones.
+			</p>
+		)
+	}
+
+	<section aria-labelledby="guest">
+		<h2 id="guest">Guest</h2>
+		<p>
+			{sale.guestName}, +{sale.guestPhone}
+			{sale.guestEmail && `, ${sale.guestEmail}`}
+			{guestLink && (
+				<>
+					{" · "}
+					<a href={guestLink} target="_blank" rel="noopener noreferrer">
+						Open Ticket<span class="visually-hidden"> for {sale.guestName}</span>
+					</a>
+				</>
+			)}
+		</p>
+		{
+			open && (
+				<form method="post" class="stack">
+					<input type="hidden" name="action" value="rename-guest" />
+					<label>
+						Guest's name
+						<input
+							name="name"
+							required
+							maxlength="100"
+							autocomplete="off"
+							value={value("rename-guest", "name", sale.guestName)}
+							aria-invalid={isInvalid("rename-guest", "name")}
+						/>
+					</label>
+					<button type="submit" class="button">Change Guest's name</button>
+				</form>
+			)
+		}
+		{
+			open && (
+				<form method="post" class="stack" aria-labelledby="guest-contact">
+					<h3 id="guest-contact">Guest's phone and email</h3>
+					<input type="hidden" name="action" value="contact-guest" />
+					<span class="hint">For the same person. For someone else, swap the Guest below.</span>
+					<label>
+						Phone
+						<input
+							name="phone"
+							type="tel"
+							required
+							autocomplete="off"
+							value={value("contact-guest", "phone", `+${sale.guestPhone}`)}
+							aria-invalid={isInvalid("contact-guest", "phone")}
+						/>
+					</label>
+					<label>
+						Email {emailOptional && <span class="hint">(optional)</span>}
+						<input
+							name="email"
+							type="email"
+							required={!emailOptional}
+							autocomplete="off"
+							value={value("contact-guest", "email", sale.guestEmail ?? "")}
+							aria-invalid={isInvalid("contact-guest", "email")}
+						/>
+					</label>
+					<button type="submit" class="button">Change Guest's phone and email</button>
+				</form>
+			)
+		}
+		{
+			open && (
+				<form method="post" class="stack" aria-labelledby="guest-swap">
+					<h3 id="guest-swap">Swap the Guest (sold their Place on)</h3>
+					<input type="hidden" name="action" value="swap-guest" />
+					<span class="hint">
+						For a different person: the new Guest gets a new Ticket and the old Ticket link stops working.
+						{plusOne && " The Plus-One keeps their own Ticket."}
+					</span>
+					<label>
+						Name
+						<input
+							name="name"
+							required
+							maxlength="100"
+							autocomplete="off"
+							value={value("swap-guest", "name", "")}
+							aria-invalid={isInvalid("swap-guest", "name")}
+						/>
+					</label>
+					<label>
+						Phone
+						<input
+							name="phone"
+							type="tel"
+							required
+							autocomplete="off"
+							value={value("swap-guest", "phone", "")}
+							aria-invalid={isInvalid("swap-guest", "phone")}
+						/>
+					</label>
+					<label>
+						Email {emailOptional && <span class="hint">(optional)</span>}
+						<input
+							name="email"
+							type="email"
+							required={!emailOptional}
+							autocomplete="off"
+							value={value("swap-guest", "email", "")}
+							aria-invalid={isInvalid("swap-guest", "email")}
+						/>
+					</label>
+					<button type="submit" class="button">Swap Guest</button>
+				</form>
+			)
+		}
+	</section>
+
+	<section aria-labelledby="plus-one">
+		<h2 id="plus-one">Plus-One</h2>
+		{
+			plusOne ? (
+				<>
+					<p>
+						{plusOne.name}
+						{plusOne.phone && `, +${plusOne.phone}`}
+						{plusOne.email && `, ${plusOne.email}`}
+						{live && (
+							<>
+								{" · "}
+								<a href={plusOne.link} target="_blank" rel="noopener noreferrer">
+									Open Ticket<span class="visually-hidden"> for {plusOne.name}</span>
+								</a>
+							</>
+						)}
+					</p>
+					{plusOneWhatsapp && (
+						<p>
+							<a class="button" href={plusOneWhatsapp} target="_blank" rel="noopener noreferrer">
+								Send on WhatsApp<span class="visually-hidden"> to {plusOne.name}</span>
+							</a>
+						</p>
+					)}
+					{open && (
+						<form method="post" class="stack">
+							<input type="hidden" name="action" value="rename-plus-one" />
+							<label>
+								Plus-One's name
+								<input
+									name="name"
+									required
+									maxlength="100"
+									autocomplete="off"
+									value={value("rename-plus-one", "name", plusOne.name)}
+									aria-invalid={isInvalid("rename-plus-one", "name")}
+								/>
+							</label>
+							<span class="hint">For a spelling fix. The same person keeps the same Ticket.</span>
+							<button type="submit" class="button">Change Plus-One's name</button>
+						</form>
+					)}
+					{open && (
+						<form method="post" class="stack" aria-labelledby="plus-one-contact">
+							<h3 id="plus-one-contact">Plus-One's phone and email</h3>
+							<input type="hidden" name="action" value="contact-plus-one" />
+							<span class="hint">For the same person. For someone else, swap the Plus-One below.</span>
+							<label>
+								Phone
+								<input
+									name="phone"
+									type="tel"
+									required
+									autocomplete="off"
+									value={value("contact-plus-one", "phone", plusOne.phone ? `+${plusOne.phone}` : "")}
+									aria-invalid={isInvalid("contact-plus-one", "phone")}
+								/>
+							</label>
+							<label>
+								Email <span class="hint">(optional)</span>
+								<input
+									name="email"
+									type="email"
+									autocomplete="off"
+									value={value("contact-plus-one", "email", plusOne.email ?? "")}
+									aria-invalid={isInvalid("contact-plus-one", "email")}
+								/>
+							</label>
+							<button type="submit" class="button">Change Plus-One's phone and email</button>
+						</form>
+					)}
+				</>
+			) : (
+				<p class="muted">{plusOnesAllowed ? "None." : sale.committee ? "None. A Committee Guest cannot have a Plus-One." : "None. A Squad member cannot have a Plus-One."}</p>
+			)
+		}
+
+		{
+			open && plusOnesAllowed && (
+				<form method="post" class="stack" aria-labelledby="plus-one-form">
+					<h3 id="plus-one-form">{plusOne ? "Swap the Plus-One" : "Add a Plus-One"}</h3>
+					<input type="hidden" name="action" value={plusOne ? "swap-plus-one" : "add-plus-one"} />
+					{plusOne && (
+						<span class="hint">For a different person: they get a new Ticket and the old link stops working.</span>
+					)}
+					{!plusOne && <span class="hint">Takes a second Place, if one is free.</span>}
+					<label>
+						Name
+						<input
+							name="plusOneName"
+							required
+							maxlength="100"
+							autocomplete="off"
+							value={value(plusOne ? "swap-plus-one" : "add-plus-one", "plusOneName", "")}
+							aria-invalid={isInvalid(plusOne ? "swap-plus-one" : "add-plus-one", "plusOneName")}
+						/>
+					</label>
+					<label>
+						Phone
+						<input
+							name="plusOnePhone"
+							type="tel"
+							required
+							autocomplete="off"
+							value={value(plusOne ? "swap-plus-one" : "add-plus-one", "plusOnePhone", "")}
+							aria-invalid={isInvalid(plusOne ? "swap-plus-one" : "add-plus-one", "plusOnePhone")}
+						/>
+					</label>
+					<label>
+						Email <span class="hint">(optional)</span>
+						<input
+							name="plusOneEmail"
+							type="email"
+							autocomplete="off"
+							value={value(plusOne ? "swap-plus-one" : "add-plus-one", "plusOneEmail", "")}
+							aria-invalid={isInvalid(plusOne ? "swap-plus-one" : "add-plus-one", "plusOneEmail")}
+						/>
+					</label>
+					<button type="submit" class="button">{plusOne ? "Swap Plus-One" : "Add Plus-One"}</button>
+				</form>
+			)
+		}
+	</section>
+
+	<section aria-labelledby="room">
+		<h2 id="room">Accommodation</h2>
+		<p>
+			{sale.room ? `A room at ${VENUE.shortName} for the night of Saturday 5 December.` : "No room."}
+		</p>
+		<p class="muted">
+			{
+				roomsChangeable
+					? `Rooms can be added or removed until ${roomLastDay ?? "the Room Cut-off, once it is set"}.`
+					: roomLastDay
+						? `Rooms closed after ${roomLastDay}, so this can no longer change.`
+						: "Rooms are not on offer yet: the room price and the Room Block are set in Settings."
+			}
+		</p>
+		{
+			roomsChangeable && sale.room && (
+				<form method="post" class="stack">
+					<input type="hidden" name="action" value="remove-room" />
+					<span class="hint">Gives the room back to the Room Block. Nothing is refunded.</span>
+					<button type="submit" class="button">Remove the room</button>
+				</form>
+			)
+		}
+		{
+			roomsChangeable && !sale.room && settings.roomPriceKobo !== null && (
+				<form method="post" class="stack">
+					<input type="hidden" name="action" value="add-room" />
+					<span class="hint">
+						Takes a room from the Room Block and charges nothing here: use it for a room already paid for some other way,
+						or given free. The room price is {naira(settings.roomPriceKobo)}.
+					</span>
+					<button type="submit" class="button">Add a room</button>
+				</form>
+			)
+		}
+	</section>
+
+	{
+		// A Committee Guest gets no room (ADR 0008).
+		live && !sale.committee && (
+			<RoomLater
+				guest={{ name: sale.guestName, phone: sale.guestPhone }}
+				attached={sale.room}
+				rooms={rooms}
+				pending={pending}
+				canLink={paystack !== null}
+				canSell={sale.channel === "assisted" && sale.repId === me.id}
+				outcome={Astro.request.method === "GET" ? Astro.url.searchParams.get("room") : null}
+			/>
+		)
+	}
+
+	{
+		live && (
+			<section aria-labelledby="cancel">
+				<h2 id="cancel">Cancel for a refund</h2>
+				<form method="post" class="stack">
+					<input type="hidden" name="action" value="cancel" />
+					<span class="hint">
+						{sale.committee ? "When a Committee Guest is not coming, to free their Place." : "When the Guest asks for their money back."}{" "}
+						{sale.committee
+							? "Nothing was paid, so nothing is refunded."
+							: sale.channel === "online"
+							? squad
+								? `Their ${naira(sale.amountKobo)} Squad share then shows on the Refunds list, for the finance lead to refund in Paystack and mark done.`
+								: "The payment then shows on the Refunds list, for the finance lead to refund in Paystack and mark done."
+							: "The finance lead returns the money, and the sale stays in what the Rep owes."}{" "}
+						Nobody is messaged, so tell them yourself.
+					</span>
+					<label>
+						Note
+						<input
+							name="note"
+							required
+							maxlength="200"
+							autocomplete="off"
+							placeholder="Asked on WhatsApp, 3 Nov"
+							value={value("cancel", "note", "")}
+							aria-invalid={isInvalid("cancel", "note")}
+						/>
+					</label>
+					<label class="check">
+						<input type="checkbox" name="confirm" value="yes" required aria-invalid={isInvalid("cancel", "confirm")} />
+						<span>
+							{sale.plusOne ? "Both Tickets stop working" : "The Ticket stops working"}
+							{sale.room ? ", the room goes back to the Room Block," : ""} and {sale.plusOne ? "both Places go" : "the Place goes"} back on sale. This cannot be undone.
+						</span>
+					</label>
+					<button type="submit" class="button">Cancel this Registration</button>
+				</form>
+			</section>
+		)
+	}
+</Staff>
+
+<style>
+	section {
+		margin: var(--space-6) 0;
+	}
+
+	h2,
+	h3 {
+		overflow-wrap: anywhere;
+	}
+
+	.button {
+		display: inline-flex;
+		align-items: center;
+		color: var(--color-ink);
+		text-decoration: none;
+	}
+</style>

@@ -1,0 +1,12 @@
+---
+import { linkPieces } from "../../lib/content/links";
+
+/** A paragraph of Admin-written text with its email addresses, web addresses and page names as links (`links.ts`). */
+interface Props {
+	text: string;
+}
+
+const { text } = Astro.props;
+---
+
+{linkPieces(text).map((piece) => ("href" in piece ? <a href={piece.href}>{piece.text}</a> : piece.text))}

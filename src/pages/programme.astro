@@ -1,0 +1,46 @@
+---
+import { VENUE } from "../lib/site";
+import { env } from "cloudflare:workers";
+import PageCall from "../components/site/PageCall.astro";
+import ProgrammeList from "../components/site/ProgrammeList.astro";
+import { loadSiteContent } from "../lib/content/site";
+import { PUBLIC_PAGE_CACHE } from "../lib/edge-cache";
+import { naira } from "../lib/money";
+import { paystackFrom } from "../lib/online/paystack";
+import { squadOnSalePrice } from "../lib/squads/hold";
+import Public from "../layouts/Public.astro";
+
+export const prerender = false;
+Astro.response.headers.set("Cache-Control", PUBLIC_PAGE_CACHE);
+
+const content = await loadSiteContent(env.DB);
+// A Squad (docs/specs/squads.md) after the ticket line, only while one can be bought online.
+const squadKobo = await squadOnSalePrice(
+	env.DB,
+	paystackFrom(env) !== null && Boolean(env.TURNSTILE_SITE_KEY) && Boolean(env.TURNSTILE_SECRET_KEY),
+	Date.now(),
+);
+---
+
+<Public
+	title="Programme · Fit Africa Fest, Sat 5 Dec 2026"
+	description={`The day at Fit Africa Fest: group workouts for every level in the morning, a rave at night, at ${VENUE.shortName}, Lagos. All times are Lagos time.`}
+	shareImage="programme"
+	shareImageAlt="The Fit Africa Fest Programme, Saturday 5 December 2026"
+	light
+>
+	<section class="sec page">
+		<div class="wrap">
+			<div class="head"><h1 class="disp">Programme</h1></div>
+			<p class="lead">Saturday 5 December 2026 at {VENUE.shortName}. Workouts in the morning, a rave at night. All times are Lagos time.</p>
+			<ProgrammeList items={content.programme} />
+			<PageCall price={naira(content.priceKobo)} squadPrice={squadKobo === null ? null : naira(squadKobo)} />
+		</div>
+	</section>
+</Public>
+
+<style>
+	.page {
+		padding-top: calc(var(--space-9) + var(--space-7));
+	}
+</style>

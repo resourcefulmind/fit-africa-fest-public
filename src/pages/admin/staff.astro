@@ -1,0 +1,209 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../layouts/Staff.astro";
+import ConfirmRemove from "../../components/staff/ConfirmRemove.astro";
+import { isRole, type Role } from "../../lib/auth/roles";
+import { addStaff, changeRole, listStaff, removeStaff, type StaffChange } from "../../lib/auth/staff";
+
+export const prerender = false;
+
+const me = Astro.locals.staff;
+if (!me) return Astro.redirect("/signin", 303);
+
+const ROLE_NAMES: Record<Role, string> = { admin: "Admin", rep: "Rep", door: "Door Staff" };
+
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	const action = String(form.get("action") ?? "");
+	const id = Number(form.get("id"));
+	const role = form.get("role");
+	const now = Date.now();
+	let result: StaffChange = { ok: false, reason: "invalid" };
+
+	if (action === "add" && isRole(role)) {
+		result = await addStaff(
+			env.DB,
+			{ email: String(form.get("email") ?? ""), name: String(form.get("name") ?? ""), role },
+			now,
+			me.id,
+		);
+	} else if (action === "role" && Number.isInteger(id) && isRole(role)) {
+		result = await changeRole(env.DB, id, role, me.id, now);
+	} else if (action === "remove" && Number.isInteger(id)) {
+		result = await removeStaff(env.DB, id, me.id, now);
+	}
+
+	const message = result.ok ? `${action}-ok` : result.reason;
+	// Removing or demoting yourself ends your own session.
+	return Astro.redirect(`/admin/staff?m=${message}`, 303);
+}
+
+const MESSAGES: Record<string, string> = {
+	"add-ok": "Added. We do not email them, so tell them to open fitafricafest.com/signin and ask for a link.",
+	"role-ok": "Role changed. They need to sign in again.",
+	"remove-ok": "Removed. Their access ended at once.",
+	exists: "That address is already on the staff list.",
+	invalid: "Enter a name and a valid email address.",
+	"last-admin": "There must always be at least one Admin.",
+	"not-found": "That staff member is no longer on the list.",
+};
+const code = Astro.url.searchParams.get("m") ?? "";
+const message = MESSAGES[code];
+const staff = await listStaff(env.DB);
+---
+
+<Staff title="Staff" wide>
+	<h1>Staff</h1>
+	{
+		message && (
+			<p class="notice" data-kind={code.endsWith("-ok") ? "ok" : "error"} role="status">
+				{message}
+			</p>
+		)
+	}
+
+	<table class="staff">
+		<thead>
+			<tr>
+				<th scope="col">Name</th>
+				<th scope="col">Email</th>
+				<th scope="col">Role</th>
+				<th scope="col"><span class="visually-hidden">Remove</span></th>
+			</tr>
+		</thead>
+		<tbody>
+			{
+				staff.map((person) => (
+					<tr data-email={person.email}>
+						<td class="name">{person.name}</td>
+						<td class="email">{person.email}</td>
+						<td>
+							<form method="post" class="inline">
+								<input type="hidden" name="action" value="role" />
+								<input type="hidden" name="id" value={person.id} />
+								<label>
+									<span class="visually-hidden">Role for {person.name}</span>
+									<select name="role">
+										{(Object.keys(ROLE_NAMES) as Role[]).map((role) => (
+											<option value={role} selected={role === person.role}>
+												{ROLE_NAMES[role]}
+											</option>
+										))}
+									</select>
+								</label>
+								<button type="submit" class="link">
+									Change role
+								</button>
+							</form>
+						</td>
+						<td>
+							<ConfirmRemove id={person.id} what={person.name} />
+						</td>
+					</tr>
+				))
+			}
+		</tbody>
+	</table>
+
+	<h2>Add staff</h2>
+	<form method="post" class="stack">
+		<input type="hidden" name="action" value="add" />
+		<label>
+			Name
+			<input name="name" autocomplete="off" required maxlength="100" />
+		</label>
+		<label>
+			Email
+			<input type="email" name="email" autocomplete="off" required maxlength="254" />
+		</label>
+		<label>
+			Role
+			<select name="role">
+				<option value="rep">Rep</option>
+				<option value="door">Door Staff</option>
+				<option value="admin">Admin</option>
+			</select>
+		</label>
+		<button type="submit" class="button">Add</button>
+	</form>
+</Staff>
+
+<style>
+	.staff {
+		width: 100%;
+		border-collapse: collapse;
+	}
+
+	.staff th,
+	.staff td {
+		padding: var(--space-3) var(--space-2);
+		border-bottom: 1px solid var(--color-line-on-ink);
+		text-align: left;
+		vertical-align: middle;
+	}
+
+	.staff th {
+		font-size: var(--text-label);
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+		color: var(--color-muted-on-ink);
+	}
+
+	.email {
+		overflow-wrap: anywhere;
+	}
+
+	.name {
+		min-width: 14ch;
+	}
+
+	.inline {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-2);
+		margin: 0;
+	}
+
+	.visually-hidden {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+
+	/* Desktop: the role picker and its button on one line. */
+	@media (min-width: 900px) {
+		.staff .inline {
+			flex-wrap: nowrap;
+		}
+
+		.staff select {
+			width: auto;
+		}
+	}
+
+	@media (max-width: 899px) {
+		.staff thead {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+		}
+
+		.staff tr {
+			display: grid;
+			gap: var(--space-1);
+			padding: var(--space-3) 0;
+			border-bottom: 1px solid var(--color-line-on-ink);
+		}
+
+		.staff td {
+			padding: 0;
+			border: 0;
+		}
+	}
+</style>

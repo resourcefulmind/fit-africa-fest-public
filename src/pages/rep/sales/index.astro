@@ -1,0 +1,102 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../../layouts/Staff.astro";
+import { repBalance } from "../../../lib/handovers";
+import { lagosTime } from "../../../lib/lagos-time";
+import { naira } from "../../../lib/money";
+import { repSales } from "../../../lib/sales/rep-sales";
+
+export const prerender = false;
+
+const staff = Astro.locals.staff;
+if (!staff) return Astro.redirect("/signin", 303);
+
+// Always the signed-in staff member's own: no id is read from the request.
+const [sales, owed] = await Promise.all([repSales(env.DB, staff.id), repBalance(env.DB, staff.id)]);
+---
+
+<Staff title="Your sales">
+	<h1>Your sales</h1>
+	<p class="owed">
+		<span class="label">You owe</span>
+		<strong data-testid="owed">{naira(owed)}</strong>
+	</p>
+	<p class="muted">
+		{
+			owed > 0
+				? "What you have collected and not yet handed over. An Admin records each Handover."
+				: "Nothing to hand over."
+		}
+	</p>
+
+	{
+		sales.length === 0 ? (
+			<p>No sales yet.</p>
+		) : (
+			<ul class="sales">
+				{sales.map((sale) => (
+					<li>
+						{sale.squad ? (
+							<a href={`/rep/squads/${sale.squad.id}`}>Squad {sale.squad.name}</a>
+						) : (
+							<a href={`/rep/sales/${sale.registrationId}`}>{sale.guestName}</a>
+						)}
+						<span class="muted">
+							{sale.squad && `Five Guests, led by ${sale.guestName}. `}
+							{naira(sale.amountKobo)}, {sale.payment === "transfer" ? "transfer" : "cash"}, {lagosTime(sale.paidAt)}
+							{sale.cancelled && ". Cancelled for a refund: the finance lead returns the money."}
+							{!sale.cancelled &&
+								sale.squad !== null &&
+								sale.squad.cancelled > 0 &&
+								`. ${sale.squad.cancelled} of 5 cancelled for a refund: the finance lead returns their share.`}
+						</span>
+					</li>
+				))}
+			</ul>
+		)
+	}
+
+	<p><a href="/rep">Record a sale</a></p>
+</Staff>
+
+<style>
+	.owed {
+		display: grid;
+		gap: var(--space-1);
+		margin: 0 0 var(--space-2);
+	}
+
+	.owed .label {
+		font-size: var(--text-label);
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+		color: var(--color-muted-on-ink);
+	}
+
+	.owed strong {
+		font-family: var(--font-display);
+		font-weight: var(--weight-regular);
+		font-size: var(--text-title);
+		line-height: var(--leading-title);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.sales {
+		display: grid;
+		gap: var(--space-3);
+		margin: var(--space-6) 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	.sales li {
+		display: grid;
+		gap: var(--space-1);
+		padding-bottom: var(--space-3);
+		border-bottom: 1px solid var(--color-line-on-ink);
+	}
+
+	.sales a {
+		font-weight: var(--weight-semibold);
+	}
+</style>

@@ -1,0 +1,536 @@
+---
+import { env } from "cloudflare:workers";
+import { EmailMessage } from "cloudflare:email";
+import { field } from "../lib/content/admin";
+import { listSponsors } from "../lib/content/sponsors";
+import { PUBLIC_PAGE_CACHE } from "../lib/edge-cache";
+import {
+	emailEnquiry,
+	emailRoutingMailer,
+	ENQUIRY_KINDS,
+	ENQUIRY_LIMITS,
+	type EnquiryField,
+	type EnquiryInput,
+	enquiryProblems,
+	receiveEnquiry,
+} from "../lib/partners/enquiries";
+import { BRAND_LINE_LONG, CONTACT_EMAIL, TERMS_PATH, VENUE } from "../lib/site";
+import { verifyTurnstile } from "../lib/turnstile";
+import FocusErrorSummary from "../components/FocusErrorSummary.astro";
+import TurnstileOnDemand from "../components/TurnstileOnDemand.astro";
+import Public from "../layouts/Public.astro";
+
+export const prerender = false;
+
+const siteKey = String(env.TURNSTILE_SITE_KEY ?? "");
+const blank: EnquiryInput = { name: "", email: "", phone: "", organisation: "", kind: "", message: "" };
+let kept = blank;
+let problems: EnquiryField[] = [];
+let botCheck: "failed" | "unavailable" | null = null;
+
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	kept = {
+		name: field(form, "name"),
+		email: field(form, "email"),
+		phone: field(form, "phone"),
+		organisation: field(form, "organisation"),
+		kind: field(form, "kind"),
+		message: field(form, "message"),
+	};
+	// Field mistakes first: they cost nothing to check and keep the Turnstile token unspent.
+	problems = enquiryProblems(kept);
+	if (problems.length === 0) {
+		const check = await verifyTurnstile(field(form, "cf-turnstile-response"), {
+			secret: env.TURNSTILE_SECRET_KEY,
+			remoteIp: Astro.request.headers.get("CF-Connecting-IP"),
+			expected: { action: "partners", hostnames: [Astro.url.hostname] },
+		});
+		if (check.ok) {
+			const now = Date.now();
+			const stored = await receiveEnquiry(env.DB, kept, now);
+			if (stored.ok) {
+				// Stored first; the email goes after the response, and a failure only marks the enquiry for Admins.
+				const mailer = emailRoutingMailer(env.SEND_EMAIL, EmailMessage);
+				Astro.locals.cfContext.waitUntil(
+					emailEnquiry({ db: env.DB, mailer }, stored.id, now).catch((error) => console.error("partner enquiry email", stored.id, error)),
+				);
+				return Astro.redirect("/partners?sent=1#enquiry", 303);
+			}
+			problems = stored.fields;
+		} else {
+			botCheck = check.reason === "missing-token" || check.reason === "rejected" ? "failed" : "unavailable";
+			if (botCheck === "unavailable") console.error("turnstile", check.reason);
+		}
+	}
+	Astro.response.status = 422;
+} else {
+	Astro.response.headers.set("Cache-Control", PUBLIC_PAGE_CACHE);
+}
+
+const sent = Astro.request.method === "GET" && Astro.url.searchParams.get("sent") === "1";
+const sponsors = await listSponsors(env.DB);
+
+const FIELD_MESSAGES: Record<EnquiryField, string> = {
+	name: "Enter your name.",
+	email: "Enter an email address we can reply to.",
+	phone: "Enter a phone number we can call, or leave it empty.",
+	organisation: `Keep the organisation's name to ${ENQUIRY_LIMITS.organisation} characters.`,
+	kind: "Choose what you are interested in.",
+	message: `Tell us what you have in mind, in up to ${ENQUIRY_LIMITS.message.toLocaleString("en-NG")} characters.`,
+};
+const BOT_MESSAGES = {
+	failed: "We could not confirm you are a person. Wait for the check above the button to finish, then send again.",
+	unavailable: "The form cannot take enquiries right now. Please try again in a few minutes.",
+};
+const hasErrors = problems.length > 0 || botCheck !== null;
+const invalid = (name: EnquiryField) => problems.includes(name);
+const describedBy = (name: EnquiryField, hint?: string) =>
+	[hint, invalid(name) ? `${name}-error` : null].filter(Boolean).join(" ") || undefined;
+
+const SUPPORT = [
+	{ name: "Sponsorship", text: "Cash, goods or services toward the day, with your name among the Partners on this site." },
+	{ name: "Drinks", text: "Drinks for the rave at night." },
+	{ name: "Services", text: "Something the day needs, from the morning workouts to the party." },
+	{ name: "Vendor stalls", text: "A stall to sell to Guests on the day." },
+];
+---
+
+<Public
+	title={`${hasErrors ? "Error: " : ""}Partners · Back Fit Africa Fest, Lagos, Sat 5 Dec 2026`}
+	description={`Sponsor Fit Africa Fest or bring a vendor stall: a fitness festival with a rave at ${VENUE.shortName} on 5 December 2026. ${BRAND_LINE_LONG}`}
+	shareImage="partners"
+	shareImageAlt="Partner with Fit Africa Fest, Saturday 5 December 2026"
+	light
+>
+	<section class="sec page">
+		<div class="wrap">
+			<div class="head"><h1 class="disp">Partners</h1></div>
+			<p class="lead">
+				{BRAND_LINE_LONG} Morning workouts and a rave at {VENUE.shortName} on Saturday 5 December 2026. Back the day,
+				or sell to the crowd.
+			</p>
+
+			<h2 class="label">Ways to take part</h2>
+			<ul class="support" data-support>
+				{
+					SUPPORT.map((s) => (
+						<li>
+							<h3>{s.name}</h3>
+							<p>{s.text}</p>
+						</li>
+					))
+				}
+			</ul>
+
+			{
+				sponsors.length > 0 && (
+					<>
+						<h2 class="label">With us so far</h2>
+						<ul class="sponsors">
+							{sponsors.map((s) => {
+								const mark = s.logoUrl ? <img src={s.logoUrl} alt={s.name} loading="lazy" decoding="async" /> : <span>{s.name}</span>;
+								return <li>{s.website ? <a href={s.website} rel="sponsored noopener">{mark}</a> : mark}</li>;
+							})}
+						</ul>
+					</>
+				)
+			}
+
+			<div class="enquiry" id="enquiry">
+				<h2 class="title">Get in touch</h2>
+				{
+					sent ? (
+						<p class="done" role="status">
+							Thanks. Your enquiry is with the Organising Committee, who will reply by email. <a href="/partners#enquiry">Send another</a>
+						</p>
+					) : siteKey === "" ? (
+						<p class="empty">
+							The enquiry form opens soon. Until then, email <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>.
+						</p>
+					) : (
+						<form method="post" action="/partners#enquiry" class="fields" data-enquiry>
+							{hasErrors && (
+								<div class="problems" role="alert" tabindex="-1" data-error-summary>
+									<p>
+										<b>{botCheck ? BOT_MESSAGES[botCheck] : "Check the highlighted fields:"}</b>
+									</p>
+									{problems.length > 0 && (
+										<ul>
+											{problems.map((p) => (
+												<li>
+													<a href={`#enquiry-${p}`}>{FIELD_MESSAGES[p]}</a>
+												</li>
+											))}
+										</ul>
+									)}
+								</div>
+							)}
+							<div class="two">
+								<div>
+									<label for="enquiry-name">Your name</label>
+									<input
+										id="enquiry-name"
+										name="name"
+										required
+										maxlength={ENQUIRY_LIMITS.name}
+										autocomplete="name"
+										value={kept.name ?? ""}
+										aria-invalid={invalid("name") ? "true" : undefined}
+										aria-describedby={describedBy("name")}
+									/>
+									{invalid("name") && <p class="error" id="name-error">{FIELD_MESSAGES.name}</p>}
+								</div>
+								<div>
+									<label for="enquiry-organisation">Organisation <span>(optional)</span></label>
+									<input
+										id="enquiry-organisation"
+										name="organisation"
+										maxlength={ENQUIRY_LIMITS.organisation}
+										autocomplete="organization"
+										value={kept.organisation ?? ""}
+										aria-invalid={invalid("organisation") ? "true" : undefined}
+										aria-describedby={describedBy("organisation")}
+									/>
+									{invalid("organisation") && <p class="error" id="organisation-error">{FIELD_MESSAGES.organisation}</p>}
+								</div>
+								<div>
+									<label for="enquiry-email">Email</label>
+									<input
+										id="enquiry-email"
+										name="email"
+										type="email"
+										required
+										maxlength={ENQUIRY_LIMITS.email}
+										autocomplete="email"
+										value={kept.email ?? ""}
+										aria-invalid={invalid("email") ? "true" : undefined}
+										aria-describedby={describedBy("email")}
+									/>
+									{invalid("email") && <p class="error" id="email-error">{FIELD_MESSAGES.email}</p>}
+								</div>
+								<div>
+									<label for="enquiry-phone">Phone <span>(optional)</span></label>
+									<input
+										id="enquiry-phone"
+										name="phone"
+										type="tel"
+										maxlength={ENQUIRY_LIMITS.phone}
+										autocomplete="tel"
+										value={kept.phone ?? ""}
+										aria-invalid={invalid("phone") ? "true" : undefined}
+										aria-describedby={describedBy("phone")}
+									/>
+									{invalid("phone") && <p class="error" id="phone-error">{FIELD_MESSAGES.phone}</p>}
+								</div>
+							</div>
+							<fieldset id="enquiry-kind" aria-invalid={invalid("kind") ? "true" : undefined} aria-describedby={describedBy("kind")}>
+								<legend>Interested as</legend>
+								<div class="choices">
+									{Object.entries(ENQUIRY_KINDS).map(([value, label]) => (
+										<label class="choice">
+											<input type="radio" name="kind" value={value} required checked={kept.kind === value} />
+											<span>{label}</span>
+										</label>
+									))}
+								</div>
+								{invalid("kind") && <p class="error" id="kind-error">{FIELD_MESSAGES.kind}</p>}
+							</fieldset>
+							<div>
+								<label for="enquiry-message">Tell us more</label>
+								<textarea
+									id="enquiry-message"
+									name="message"
+									required
+									maxlength={ENQUIRY_LIMITS.message}
+									rows="5"
+									aria-invalid={invalid("message") ? "true" : undefined}
+									aria-describedby={describedBy("message", "message-hint")}
+								>{kept.message ?? ""}</textarea>
+								<p class="hint" id="message-hint">What you would bring or sell, and anything we should know.</p>
+								{invalid("message") && <p class="error" id="message-error">{FIELD_MESSAGES.message}</p>}
+							</div>
+							<div class="cf-turnstile" data-sitekey={siteKey} data-action="partners" data-theme="light" data-size="flexible" />
+							<button type="submit" class="btn dark">Send enquiry</button>
+							<p class="hint">
+								We use these details only to reply to you. <a href={`${TERMS_PATH}#privacy`}>Privacy</a>
+							</p>
+						</form>
+					)
+				}
+			</div>
+		</div>
+	</section>
+	{siteKey !== "" && !sent && <TurnstileOnDemand />}
+	{hasErrors && <FocusErrorSummary />}
+</Public>
+
+<style>
+	.page {
+		padding-top: calc(var(--space-9) + var(--space-7));
+	}
+
+	.label {
+		margin-top: var(--space-8);
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+		color: var(--color-muted-on-paper);
+	}
+
+	.support {
+		list-style: none;
+		padding: 0;
+		margin-top: var(--space-3);
+		display: grid;
+		border-top: 2px solid var(--color-ink);
+	}
+
+	.support li {
+		padding: var(--space-5) 0;
+		border-bottom: 1px solid var(--color-line-on-paper);
+	}
+
+	.support h3,
+	.title {
+		font-family: var(--font-display);
+		font-weight: var(--weight-regular);
+		text-transform: uppercase;
+		line-height: 0.95;
+	}
+
+	.support h3 {
+		font-size: 32px;
+	}
+
+	.support p {
+		margin-top: var(--space-2);
+		max-width: 40ch;
+	}
+
+	.sponsors {
+		list-style: none;
+		padding: 0;
+		margin-top: var(--space-3);
+		display: grid;
+		grid-template-columns: repeat(2, 1fr);
+		gap: var(--space-3);
+	}
+
+	/* One row and column that never outgrow the tile, so a logo inside a link stays inside it too. */
+	.sponsors li {
+		aspect-ratio: 3 / 2;
+		display: grid;
+		grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+		background: var(--color-card);
+	}
+
+	/* The tile lifts under a pointer like a button does; touch screens and reduced motion keep it still. */
+	@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+		.sponsors li {
+			transition: transform var(--duration-press);
+		}
+
+		.sponsors li:hover {
+			transform: translateY(-3px);
+		}
+	}
+
+	.sponsors a,
+	.sponsors li > span,
+	.sponsors li > img {
+		display: grid;
+		grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+		place-items: center;
+		min-width: 0;
+		min-height: 0;
+		padding: var(--space-4);
+		text-decoration: none;
+		font-weight: var(--weight-heavy);
+		text-align: center;
+	}
+
+	.sponsors img {
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+
+	.enquiry {
+		margin-top: var(--space-9);
+		border-top: 2px solid var(--color-ink);
+		padding-top: var(--space-6);
+		max-width: 720px;
+		scroll-margin-top: var(--space-9);
+	}
+
+	.title {
+		font-size: var(--text-title);
+		margin-bottom: var(--space-5);
+	}
+
+	.done {
+		font-size: var(--text-lead);
+		font-weight: var(--weight-semibold);
+	}
+
+	.fields {
+		display: grid;
+		gap: var(--space-5);
+		/* The site declares a dark colour scheme; this form sits on paper, so native controls draw light. */
+		color-scheme: light;
+	}
+
+	.two {
+		display: grid;
+		gap: var(--space-5);
+	}
+
+	label,
+	legend {
+		display: block;
+		font-size: var(--text-field-label);
+		font-weight: var(--weight-semibold);
+		margin-bottom: var(--space-2);
+	}
+
+	label span {
+		font-weight: var(--weight-regular);
+		color: var(--color-muted-on-paper);
+	}
+
+	input:not([type="radio"]),
+	textarea {
+		width: 100%;
+		min-height: 56px;
+		padding: 0 var(--space-4);
+		font: inherit;
+		font-size: 17px;
+		color: var(--color-ink);
+		background: var(--color-card);
+		border: 1px solid var(--color-line-on-paper);
+		border-radius: 2px;
+		transition:
+			border-color 0.15s,
+			box-shadow 0.15s;
+	}
+
+	textarea {
+		padding: var(--space-3) var(--space-4);
+		resize: vertical;
+	}
+
+	input:not([type="radio"]):hover,
+	textarea:hover {
+		border-color: rgba(11, 12, 14, 0.4);
+	}
+
+	input:not([type="radio"]):focus,
+	textarea:focus {
+		outline: none;
+		border-color: var(--color-ink);
+		box-shadow: 0 0 0 4px var(--color-neon);
+	}
+
+	.fields input[aria-invalid="true"],
+	.fields textarea[aria-invalid="true"] {
+		border-color: var(--color-ink);
+		border-width: 2px;
+	}
+
+	fieldset {
+		border: 0;
+		padding: 0;
+		margin: 0;
+	}
+
+	.choices {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-2);
+	}
+
+	.choice {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		min-height: 48px;
+		margin: 0;
+		padding: 0 var(--space-4);
+		background: var(--color-card);
+		border: 1px solid var(--color-line-on-paper);
+		border-radius: 2px;
+		font-size: 16px;
+		cursor: pointer;
+	}
+
+	.choice span {
+		font-weight: var(--weight-semibold);
+		color: var(--color-ink);
+	}
+
+	.choice input {
+		width: 20px;
+		height: 20px;
+		accent-color: var(--color-ink);
+	}
+
+	.choice:has(input:checked) {
+		border-color: var(--color-ink);
+		box-shadow: inset 0 0 0 1px var(--color-ink);
+	}
+
+	.choice:has(input:focus-visible) {
+		outline: 3px solid var(--color-ink);
+		outline-offset: 3px;
+	}
+
+	.hint {
+		margin-top: var(--space-2);
+		font-size: 13px;
+		color: var(--color-muted-on-paper);
+	}
+
+	.error {
+		margin-top: var(--space-2);
+		font-size: 14px;
+		font-weight: var(--weight-semibold);
+	}
+
+	.problems {
+		padding: var(--space-4);
+		border-left: 6px solid var(--color-ink);
+		background: var(--color-card);
+	}
+
+	.problems ul {
+		margin-top: var(--space-2);
+		padding-left: var(--space-5);
+	}
+
+	.btn {
+		justify-self: start;
+	}
+
+	@media (min-width: 620px) {
+		.two {
+			grid-template-columns: 1fr 1fr;
+		}
+	}
+
+	@media (min-width: 900px) {
+		.support {
+			grid-template-columns: repeat(4, 1fr);
+		}
+
+		.support li {
+			padding-right: var(--space-5);
+			border-bottom: 0;
+		}
+
+		.sponsors {
+			grid-template-columns: repeat(5, 1fr);
+		}
+	}
+</style>

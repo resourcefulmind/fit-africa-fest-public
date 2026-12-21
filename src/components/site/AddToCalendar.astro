@@ -1,0 +1,118 @@
+---
+// "Add to calendar" as a ghost button that opens two choices with no
+// JavaScript: Google Calendar, which most Android phones use and which does
+// not open a downloaded file well, and the .ics file for iPhone and Outlook.
+import { type CalendarEvent, googleCalendarUrl } from "../../lib/calendar";
+
+interface Props {
+	event: CalendarEvent;
+	/** The .ics route: the public file, or the Ticket's own. */
+	icsHref: string;
+	class?: string;
+}
+
+const { event, icsHref, class: className } = Astro.props;
+---
+
+<details class:list={["cal", className]}>
+	<summary>
+		Add to calendar
+		<svg class="chev" viewBox="0 0 12 8" width="12" height="8" aria-hidden="true" focusable="false">
+			<path d="M1 1.5 6 6.5 11 1.5" fill="none" stroke="currentColor" stroke-width="2"></path>
+		</svg>
+	</summary>
+	<ul>
+		<li><a href={googleCalendarUrl(event)} target="_blank" rel="noopener">Google Calendar</a></li>
+		<li><a href={icsHref}>Apple Calendar or Outlook</a></li>
+	</ul>
+</details>
+
+<style>
+	.cal {
+		position: relative;
+		width: fit-content;
+	}
+
+	/* The ghost button (DESIGN.md: Buttons), drawn here so pages without
+	   the public stylesheet get the same one. */
+	summary {
+		list-style: none;
+		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		gap: 10px;
+		height: 56px;
+		padding: 0 var(--space-5);
+		box-shadow: inset 0 0 0 1.5px currentColor;
+		font-family: var(--font-body);
+		font-weight: var(--weight-heavy);
+		font-size: var(--text-button);
+		line-height: 1;
+		white-space: nowrap;
+		transition: transform var(--duration-press);
+	}
+
+	summary::-webkit-details-marker {
+		display: none;
+	}
+
+	summary:hover {
+		transform: translateY(-1px);
+	}
+
+	.chev {
+		flex: none;
+		transition: transform 200ms var(--ease-standard);
+	}
+
+	.cal[open] .chev {
+		transform: rotate(180deg);
+	}
+
+	/* The two choices drop below the button on a solid white card, readable
+	   on paper and on ink alike. They open to the right, so the button sits at
+	   the start of its row wherever it goes. */
+	ul {
+		position: absolute;
+		z-index: 5;
+		top: calc(100% + 8px);
+		left: 0;
+		min-width: 100%;
+		margin: 0;
+		padding: var(--space-2) 0;
+		list-style: none;
+		--focus-ring: var(--color-ink);
+		background: var(--color-card);
+		color: var(--color-ink);
+		box-shadow: inset 0 0 0 1.5px var(--color-ink);
+	}
+
+	a {
+		display: flex;
+		align-items: center;
+		min-height: 48px;
+		padding: 0 var(--space-5);
+		font-weight: var(--weight-semibold);
+		font-size: 16px;
+		color: inherit;
+		text-decoration: none;
+		white-space: nowrap;
+	}
+
+	a:hover {
+		text-decoration: underline;
+		text-underline-offset: 4px;
+	}
+
+	a:focus-visible {
+		outline: 3px solid var(--color-ink);
+		outline-offset: -5px;
+	}
+
+	@media (forced-colors: active) {
+		summary,
+		ul {
+			border: 1.5px solid ButtonText;
+		}
+	}
+</style>

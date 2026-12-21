@@ -1,0 +1,67 @@
+---
+// Loads Cloudflare Turnstile only when someone is about to use a form: its
+// script is about 825 KB, so it waits until the form is focused, touched or
+// scrolled near (watched only once the page has loaded, so a form already on
+// screen does not compete with the first paint; a container marked
+// data-load="interaction" skips the scroll trigger, for a form so near the
+// top that it would load on every visit), then renders each `.cf-turnstile` container in the page with
+// that container's data-sitekey, data-action, data-theme and data-size. The
+// widget adds the cf-turnstile-response field the server checks, as before.
+---
+
+<script>
+	const API = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+
+	type TurnstileApi = {
+		render: (container: HTMLElement, params: Record<string, string | undefined>) => string | undefined;
+	};
+
+	let loading: Promise<TurnstileApi> | null = null;
+	const load = () =>
+		(loading ??= new Promise<TurnstileApi>((resolve, reject) => {
+			const script = document.createElement("script");
+			script.src = API;
+			script.async = true;
+			script.onload = () => {
+				const api = (window as unknown as { turnstile?: TurnstileApi }).turnstile;
+				if (api) resolve(api);
+				else reject(new Error("Turnstile did not start"));
+			};
+			script.onerror = () => reject(new Error("Turnstile did not load"));
+			document.head.appendChild(script);
+		}).catch((error) => {
+			// Let the next interaction try again.
+			loading = null;
+			throw error;
+		}));
+
+	for (const container of document.querySelectorAll<HTMLElement>(".cf-turnstile[data-sitekey]")) {
+		const form = container.closest("form") ?? container;
+		let started = false;
+		const start = () => {
+			if (started) return;
+			started = true;
+			observer?.disconnect();
+			load().then(
+				(turnstile) => {
+					const { sitekey, action, theme, size } = container.dataset;
+					turnstile.render(container, { sitekey, action, theme, size });
+				},
+				(error) => {
+					started = false;
+					console.error(error);
+				},
+			);
+		};
+		form.addEventListener("focusin", start);
+		form.addEventListener("pointerdown", start);
+		// Generous margin: the widget is ready by the time the form is reached.
+		const observer =
+			"IntersectionObserver" in window
+				? new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && start(), { rootMargin: "0px 0px 600px 0px" })
+				: null;
+		const watch = () => container.dataset.load !== "interaction" && observer?.observe(form);
+		if (document.readyState === "complete") watch();
+		else addEventListener("load", watch, { once: true });
+	}
+</script>

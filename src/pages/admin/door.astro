@@ -1,0 +1,341 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../layouts/Staff.astro";
+import { CHECKIN_COUNTS_SQL, doorConflicts, type CheckInCounts, type DoorConflict } from "../../lib/door/checkins";
+import { PART_NAME } from "../../lib/door/rules";
+import { lagosTime } from "../../lib/lagos-time";
+
+export const prerender = false;
+
+const me = Astro.locals.staff;
+if (!me) return Astro.redirect("/signin", 303);
+
+const [read, conflicts] = await Promise.all([env.DB.prepare(CHECKIN_COUNTS_SQL).first<CheckInCounts>(), doorConflicts(env.DB)]);
+const counts = read ?? { sweat: 0, rave: 0, conflicts: 0 };
+
+const KIND: Record<NonNullable<DoorConflict["kind"]>, string> = { guest: "Guest", plus_one: "Plus-One", sweat: "Free Workout Pass" };
+---
+
+<Staff title="Door">
+	<h1>Door</h1>
+	<p class="muted lede">Check-ins from every Door phone, counted here as each phone syncs.</p>
+	<div class="app">
+		<a class="button" href="/door">Open the Door app</a>
+		<p class="muted">Scan QR codes and check people in, on a phone at the gate.</p>
+	</div>
+
+	<section class="block" aria-labelledby="in-h">
+		<h2 id="in-h" class="block-h">Checked in</h2>
+		<dl class="tiles" data-testid="door-counts">
+			<div class="tile">
+				<dt><i class="sw sw-sweat"></i>Morning Workout</dt>
+				<dd class="num">{counts.sweat}</dd>
+			</div>
+			<div class="tile">
+				<dt><i class="sw sw-guest"></i><i class="sw sw-plus_one"></i>The Rave</dt>
+				<dd class="num">{counts.rave}</dd>
+			</div>
+			<div class="tile" data-alert={counts.conflicts > 0 ? "" : undefined}>
+				<dt>Conflicts</dt>
+				<dd class="num">{counts.conflicts}</dd>
+			</div>
+		</dl>
+	</section>
+
+	<section class="block" aria-labelledby="conflicts-h">
+		<h2 id="conflicts-h" class="block-h">Conflicts</h2>
+		<p class="muted">
+			A Ticket or Free Workout Pass checked in on two phones to the same half of the day, usually a forwarded screenshot or two phones with no
+			signal. The earlier Check-in counts; the other is kept here so you can find out who came in.
+		</p>
+		{conflicts.length === 0 && <p class="empty">No conflicts. Every Check-in so far was on one phone.</p>}
+		{
+			conflicts.length > 0 && (
+				<ul class="conflicts" aria-label="Conflicts">
+					<li class="conflict conflict-head" aria-hidden="true">
+						<span>Who</span>
+						<span>Half</span>
+						<span>Counts</span>
+						<span>Also</span>
+					</li>
+					{conflicts.map((c) => (
+						<li class="conflict">
+							<div class="who">
+								<strong>{c.name ?? "A code no longer on the list"}</strong>{c.kind && <span class="tag"><span class="vh">, </span><i class={`sw sw-${c.kind}`} />{KIND[c.kind]}</span>}
+							</div>
+							<div class="half">
+								<span class="vh"> · </span>
+								<span class="tag">{PART_NAME[c.part]}</span>
+							</div>
+							<div class="when">
+								<span class="lbl">Counts</span><span class="vh">: </span>
+								<span class="time">{lagosTime(c.kept.at)}</span><span class="vh">, checked in by </span><span class="by">{c.kept.staff}</span>
+							</div>
+							<div class="when is-other">
+								<span class="lbl">Also</span><span class="vh">: </span>
+								<span class="time">{lagosTime(c.other.at)}</span><span class="vh">, checked in by </span><span class="by">{c.other.staff}</span>
+							</div>
+						</li>
+					))}
+				</ul>
+			)
+		}
+	</section>
+</Staff>
+
+<style>
+	.lede {
+		margin-bottom: var(--space-4);
+	}
+
+	/* The scanner is its own page; this is the way to it from Admin. */
+	.app {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-2) var(--space-4);
+		margin-bottom: var(--space-7);
+	}
+
+	.app p {
+		margin: 0;
+	}
+
+	.vh {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		margin: -1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+
+	/* Blocks: rules, not boxes, as on the Admin home. */
+	.block {
+		border-top: 2px solid var(--color-card);
+		padding-top: var(--space-3);
+		margin-bottom: var(--space-7);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.block-h,
+	.tile dt,
+	.conflict-head,
+	.lbl {
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: var(--tracking-label);
+		line-height: var(--leading-label);
+		text-transform: uppercase;
+	}
+
+	.block-h {
+		margin: 0 0 var(--space-4);
+	}
+
+	.tiles {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		margin: 0;
+		border: 1.5px solid var(--color-line-on-ink);
+	}
+
+	.tile {
+		display: grid;
+		gap: var(--space-2);
+		padding: var(--space-4);
+	}
+
+	.tile + .tile {
+		border-left: 1.5px solid var(--color-line-on-ink);
+	}
+
+	/* Phone: the two halves side by side, Conflicts as a row beneath. */
+	@media (max-width: 559px) {
+		.tiles {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+
+		.tile:last-child {
+			grid-column: 1 / -1;
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			border-left: 0;
+			border-top: 1.5px solid var(--color-line-on-ink);
+		}
+
+		.tile:last-child .num {
+			font-size: 40px;
+		}
+	}
+
+	.tile dt {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		color: var(--color-muted-on-ink);
+	}
+
+	.tile dd {
+		margin: 0;
+	}
+
+	.num {
+		font-family: var(--font-display);
+		font-size: 56px;
+		line-height: 1;
+	}
+
+	/* Conflicts to look at: the tile turns over, red. */
+	.tile[data-alert] {
+		background: var(--color-stop);
+		color: #fff;
+	}
+
+	.tile[data-alert] dt {
+		color: #fff;
+	}
+
+	.sw {
+		display: inline-block;
+		flex: none;
+		width: 18px;
+		height: 8px;
+	}
+
+	.sw-sweat {
+		background: var(--color-card);
+	}
+
+	.sw-guest {
+		background: var(--color-neon);
+	}
+
+	.sw-plus_one {
+		background: var(--color-electric-blue);
+		outline: 1px solid var(--color-card);
+		outline-offset: -1px;
+	}
+
+	.tag {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		width: fit-content;
+		padding: 2px 8px;
+		border: 1.5px solid var(--color-line-on-ink);
+		font-size: 12px;
+		font-weight: var(--weight-semibold);
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		white-space: nowrap;
+	}
+
+	.empty {
+		padding: var(--space-4);
+		border: 1.5px dashed var(--color-line-on-ink);
+		color: var(--color-muted-on-ink);
+	}
+
+	/* Phone: one card per conflict, each time labelled. */
+	.conflicts {
+		display: grid;
+		gap: var(--space-3);
+		margin: var(--space-4) 0 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	.conflict {
+		display: grid;
+		gap: var(--space-3);
+		padding: var(--space-4);
+		border: 1.5px solid var(--color-line-on-ink);
+		overflow-wrap: anywhere;
+	}
+
+	.conflict-head {
+		display: none;
+	}
+
+	.who strong {
+		color: var(--color-card);
+		font-weight: var(--weight-heavy);
+	}
+
+	.who {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-2) var(--space-3);
+		font-size: 18px;
+	}
+
+	.when {
+		display: grid;
+		grid-template-columns: 4.5rem 1fr;
+		column-gap: var(--space-3);
+		align-items: baseline;
+	}
+
+	.when .lbl {
+		grid-row: span 2;
+		color: var(--color-muted-on-ink);
+	}
+
+	.time {
+		font-weight: var(--weight-heavy);
+	}
+
+	.by {
+		grid-column: 2;
+		color: var(--color-muted-on-ink);
+		font-size: 15px;
+	}
+
+	.is-other .time {
+		color: var(--color-muted-on-ink);
+	}
+
+	/* Desktop: a table, one row per conflict under shared headings. */
+	@media (min-width: 720px) {
+		.conflicts {
+			gap: 0;
+			border-top: 1.5px solid var(--color-line-on-ink);
+		}
+
+		.conflict {
+			grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.9fr) minmax(0, 1.1fr) minmax(0, 1.1fr);
+			align-items: baseline;
+			gap: var(--space-4);
+			padding: var(--space-3) 0;
+			border: 0;
+			border-bottom: 1px solid var(--color-line-on-ink);
+		}
+
+		.conflict-head {
+			display: grid;
+			padding-top: var(--space-2);
+			color: var(--color-muted-on-ink);
+		}
+
+		.when {
+			display: grid;
+			grid-template-columns: 1fr;
+		}
+
+		.when .lbl {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+		}
+
+		.by {
+			grid-column: 1;
+		}
+	}
+</style>

@@ -1,0 +1,68 @@
+---
+import Footer from "../components/site/Footer.astro";
+import Nav from "../components/site/Nav.astro";
+import { SITE_ORIGIN, type ShareImage } from "../lib/site";
+import "../styles/public.css";
+import Base from "./Base.astro";
+
+interface Props {
+	/** The page's own title, used for the tab and the share card. */
+	title: string;
+	description: string;
+	shareImage: ShareImage;
+	shareImageAlt: string;
+	/** Paper ground under the page content (Programme, FAQ). */
+	light?: boolean;
+	/** Home puts the footer inside its final call instead. */
+	footer?: boolean;
+}
+
+const { title, description, shareImage, shareImageAlt, light = false, footer = true } = Astro.props;
+// Share cards always point at the production site, which is what WhatsApp fetches.
+const url = new URL(Astro.url.pathname, SITE_ORIGIN).toString();
+const image = new URL(`/og/${shareImage}.png`, SITE_ORIGIN).toString();
+---
+
+<Base title={title} description={description}>
+	<Fragment slot="head">
+		<link rel="canonical" href={url} />
+		<meta name="theme-color" content="#0b0c0e" />
+		<meta property="og:type" content="website" />
+		<meta property="og:site_name" content="Fit Africa Fest" />
+		<meta property="og:locale" content="en_NG" />
+		<meta property="og:title" content={title} />
+		<meta property="og:description" content={description} />
+		<meta property="og:url" content={url} />
+		<meta property="og:image" content={image} />
+		<meta property="og:image:type" content="image/png" />
+		<meta property="og:image:width" content="1200" />
+		<meta property="og:image:height" content="630" />
+		<meta property="og:image:alt" content={shareImageAlt} />
+		<meta name="twitter:card" content="summary_large_image" />
+		<slot name="head" />
+	</Fragment>
+	<Nav />
+	<main class:list={[{ light }]}>
+		<slot />
+	</main>
+	{
+		footer && (
+			<div class="foot-ground">
+				<div class="wrap">
+					<Footer />
+				</div>
+			</div>
+		)
+	}
+</Base>
+
+<style>
+	main.light {
+		background: var(--color-paper);
+		color: var(--color-ink);
+	}
+
+	.foot-ground {
+		padding-bottom: var(--space-8);
+	}
+</style>

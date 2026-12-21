@@ -1,0 +1,191 @@
+---
+/**
+ * Adding a room to a paid Registration later (#11), on the Rep's sale page
+ * and the Admin's guest page: the Paystack link to send the Guest, and for
+ * the Rep who sold the Ticket, recording the room paid to them. Both forms
+ * post `action=room-link` or `action=room-sale` back to the page they sit on;
+ * the page passes the outcome of the last post as `outcome`.
+ */
+import { lagosTime } from "../../lib/lagos-time";
+import { naira } from "../../lib/money";
+import { withPaystackFee } from "../../lib/online/fee";
+import type { PendingRoomLink } from "../../lib/rooms/later";
+import type { RoomAvailability } from "../../lib/rooms/rooms";
+import { roomLinkMessage, whatsappShareLink } from "../../lib/sales/whatsapp";
+import { VENUE } from "../../lib/site";
+
+interface Props {
+	guest: { name: string; phone: string };
+	/** The Registration has its room: only the notice of the last post is shown. */
+	attached: boolean;
+	rooms: RoomAvailability;
+	pending: PendingRoomLink | null;
+	/** An Admin, or the Rep who sold it, with Paystack configured. */
+	canLink: boolean;
+	/** The staff member who sold this Assisted Sale. */
+	canSell: boolean;
+	outcome: string | null;
+}
+
+const { guest, attached, rooms, pending, canLink, canSell, outcome } = Astro.props;
+
+const OK: Record<string, string> = {
+	"link-made": "Room link made. Send it to the Guest: the room is theirs once Paystack confirms the payment, if one is still free.",
+	sold: "Room recorded. Its price is added to what you owe.",
+};
+const REFUSED: Record<string, string> = {
+	"has-room": "This Registration already has a room, so nothing changed.",
+	"rooms-sold-out": "Rooms Sold Out: every room in the Room Block is paid for or held, so nothing changed.",
+	"rooms-closed": "Rooms are closed, so nothing changed.",
+	"takings-limit": "Online payment has reached the Paystack limit, so no link was made. Record the room as paid to a Rep instead.",
+	unavailable: "Paystack did not answer, so no link was made and nothing was charged. Try again in a minute.",
+	invalid: "Choose cash or transfer, and keep the note to 200 characters.",
+};
+const ok = outcome ? OK[outcome] : undefined;
+const refused = outcome ? REFUSED[outcome] : undefined;
+const whatsapp = !attached && pending && whatsappShareLink(guest.phone, roomLinkMessage(guest.name, pending.url, pending.amountKobo));
+---
+
+{attached && ok && <p class="notice" data-kind="ok" role="status">{ok}</p>}
+{
+	!attached && (
+		<section class="room-later" aria-labelledby="room-later">
+			<h2 id="room-later">Sell a room</h2>
+			{ok && <p class="notice" data-kind="ok" role="status">{ok}</p>}
+			{refused && <p class="notice" data-kind="error" role="alert" data-error-summary tabindex="-1">{refused}</p>}
+
+			{
+				rooms.state === "open" ? (
+					<p class="muted">
+						A room at {VENUE.shortName} for the night of Saturday 5 December is {naira(rooms.priceKobo)}. {rooms.left}{" "}
+						{rooms.left === 1 ? "room" : "rooms"} left.
+					</p>
+				) : rooms.state === "sold-out" ? (
+					<p class="muted">Rooms Sold Out: every room in the Room Block is paid for or held.</p>
+				) : rooms.state === "closed" ? (
+					<p class="muted">Rooms are closed: the Room Cut-off has passed.</p>
+				) : (
+					<p class="muted">Rooms are not on offer yet.</p>
+				)
+			}
+
+			{
+				pending && whatsapp && (
+					<div class="pending" data-testid="room-link">
+						<p>
+							Room link for {naira(pending.amountKobo)}, made {lagosTime(pending.createdAt)}, not paid yet.
+							{pending.emailed && " We are also emailing it to the Guest."}
+						</p>
+						<p>
+							<a class="button" href={whatsapp} target="_blank" rel="noopener noreferrer">
+								Send room link on WhatsApp
+							</a>
+						</p>
+						<p class="url">{pending.url}</p>
+					</div>
+				)
+			}
+
+			{
+				rooms.state === "open" && canLink && (
+					<form method="post" class="stack">
+						<input type="hidden" name="action" value="room-link" />
+						<span class="hint">The Guest pays {naira(withPaystackFee(rooms.priceKobo))}, Paystack's fee included, by card, bank transfer, USSD or OPay.</span>
+						<button type="submit" class="button">{pending ? "Make a new Paystack link" : "Make a Paystack link"}</button>
+					</form>
+				)
+			}
+
+			{
+				rooms.state === "open" && canSell && (
+					<form method="post" class="stack sell" aria-labelledby="room-sale">
+						<h3 id="room-sale">Paid to you</h3>
+						<input type="hidden" name="action" value="room-sale" />
+						<fieldset>
+							<legend>Paid by</legend>
+							<label class="choice">
+								<input type="radio" name="payment" value="cash" required />
+								Cash
+							</label>
+							<label class="choice">
+								<input type="radio" name="payment" value="transfer" />
+								Transfer
+							</label>
+						</fieldset>
+						<label>
+							Room payment note <span class="hint">(optional)</span>
+							<input name="note" maxlength="200" autocomplete="off" />
+						</label>
+						<span class="hint">Adds {naira(rooms.priceKobo)} to what you owe until you hand it over.</span>
+						<button type="submit" class="button">Record room paid to me</button>
+					</form>
+				)
+			}
+		</section>
+	)
+}
+
+<style>
+	.room-later {
+		margin: var(--space-6) 0;
+	}
+
+	.room-later h2,
+	.room-later h3 {
+		margin: 0 0 var(--space-3);
+		font-size: var(--text-body);
+		font-weight: var(--weight-semibold);
+	}
+
+	.pending p {
+		margin: 0 0 var(--space-3);
+	}
+
+	.url {
+		overflow-wrap: anywhere;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.button {
+		display: inline-flex;
+		align-items: center;
+		color: var(--color-ink);
+		text-decoration: none;
+	}
+
+	.sell {
+		margin-top: var(--space-5);
+	}
+
+	fieldset {
+		display: grid;
+		gap: var(--space-2);
+		margin: 0;
+		padding: 0;
+		border: 0;
+	}
+
+	legend {
+		margin-bottom: var(--space-2);
+		padding: 0;
+		font-size: var(--text-field-label);
+		font-weight: var(--weight-semibold);
+	}
+
+	.choice {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+		min-height: 44px;
+		font-size: var(--text-body);
+		font-weight: var(--weight-regular);
+	}
+
+	.choice input {
+		width: 22px;
+		height: 22px;
+		min-height: 0;
+		margin: 0;
+		accent-color: var(--color-neon);
+	}
+</style>

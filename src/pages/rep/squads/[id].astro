@@ -1,0 +1,165 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../../layouts/Staff.astro";
+import { linkOrigin } from "../../../lib/auth/link-origin";
+import { saleNotFound } from "../../../lib/auth/refusals";
+import { naira } from "../../../lib/money";
+import { paidByWords, saleSummary } from "../../../lib/sales/sale-words";
+import { ticketMessage, ticketUrl, whatsappShareLink } from "../../../lib/sales/whatsapp";
+import { squadSaleFor } from "../../../lib/squads/assisted";
+
+// A Squad sold by a Rep: each of the five gets their own Ticket on their own
+// phone. Each member's own sale page (Details) resends emails and adds a room.
+export const prerender = false;
+
+const staff = Astro.locals.staff;
+if (!staff) return Astro.redirect("/signin", 303);
+
+// A Rep sees only Squads they sold; anything else is simply not there.
+const squad = await squadSaleFor(env.DB, Astro.params.id ?? "", staff);
+if (squad === null) return saleNotFound();
+
+const origin = linkOrigin(env.SITE_URL, Astro.url);
+const members = squad.members.map((m, i) => {
+	const link = m.ticketCode && ticketUrl(origin, m.ticketCode);
+	return {
+		...m,
+		who: m.lead ? "Squad Lead" : `Member ${i + 1}`,
+		link,
+		whatsapp: link && whatsappShareLink(m.phone, ticketMessage(m.name, link)),
+		// A cancelled member's Ticket no longer works, so nothing here sends it.
+		live: m.status === "paid" && link !== null,
+	};
+});
+// Every member cancelled for a refund: say so instead of asking the Rep to send Tickets.
+const allCancelled = squad.members.every((m) => m.status === "cancelled");
+// Record Squad lands here with `?recorded=1`; any other visit gets the plain facts.
+const summary = saleSummary(squad, { justRecorded: Astro.url.searchParams.get("recorded") === "1" && squad.repId === staff.id });
+---
+
+<Staff title={squad.name}>
+	<h1>{squad.name}</h1>
+	{
+		allCancelled ? (
+			<p class="notice" data-kind="error" role="status" data-testid="sale-cancelled">
+				Every member was cancelled for a refund: their Tickets no longer work, and the finance lead returns the money.
+				{squad.channel === "assisted" && " What the Rep collected stays in what they owe."}
+			</p>
+		) : (
+			<p class="muted" data-testid="sale-summary">
+				{summary} Send each member their own Ticket.
+			</p>
+		)
+	}
+
+	{
+		members.map((m, i) => (
+			<section class="ticket" aria-labelledby={`member-${i + 1}`}>
+				<h2 id={`member-${i + 1}`}>
+					{m.who}: {m.name}
+				</h2>
+				{m.live ? (
+					<div class="actions">
+						<a class="button" href={m.whatsapp} target="_blank" rel="noopener noreferrer">
+							Send on WhatsApp<span class="visually-hidden"> to {m.name}</span>
+						</a>
+						<a class="link" href={m.link} target="_blank" rel="noopener noreferrer">
+							Open Ticket<span class="visually-hidden"> for {m.name}</span>
+						</a>
+						<a class="link" href={`/rep/sales/${m.registrationId}`}>
+							Details<span class="visually-hidden"> for {m.name}</span>
+						</a>
+					</div>
+				) : (
+					<p class="muted">
+						{m.status === "cancelled" ? "Cancelled for a refund: this Ticket no longer works." : "No working Ticket."}{" "}
+						<a href={`/rep/sales/${m.registrationId}`}>
+							Details<span class="visually-hidden"> for {m.name}</span>
+						</a>
+					</p>
+				)}
+			</section>
+		))
+	}
+
+	<dl class="facts">
+		<div>
+			<dt>Paid by</dt>
+			<dd>{paidByWords(squad)}, {naira(squad.amountKobo)} for all five</dd>
+		</div>
+		{
+			squad.note && (
+				<div>
+					<dt>Payment note</dt>
+					<dd>{squad.note}</dd>
+				</div>
+			)
+		}
+	</dl>
+
+	<p><a href="/rep/squad">Record another Squad</a> · <a href="/rep/sales">Your sales</a></p>
+</Staff>
+
+<style>
+	.ticket {
+		margin: var(--space-5) 0;
+	}
+
+	.ticket h2 {
+		margin: 0;
+		font-size: var(--text-body);
+		font-weight: var(--weight-semibold);
+		overflow-wrap: anywhere;
+	}
+
+	.ticket p {
+		margin: var(--space-3) 0 0;
+	}
+
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-4);
+		margin: var(--space-3) 0 0;
+	}
+
+	.actions .button {
+		display: inline-flex;
+		align-items: center;
+		color: var(--color-ink);
+		text-decoration: none;
+	}
+
+	.actions .link {
+		display: inline-flex;
+		align-items: center;
+	}
+
+	.visually-hidden {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+
+	.facts {
+		display: grid;
+		gap: var(--space-3);
+		margin: var(--space-6) 0;
+	}
+
+	.facts dt {
+		font-size: var(--text-label);
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+		color: var(--color-muted-on-ink);
+	}
+
+	.facts dd {
+		margin: 0;
+		font-weight: var(--weight-semibold);
+	}
+</style>

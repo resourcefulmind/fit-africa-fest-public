@@ -1,0 +1,213 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../layouts/Staff.astro";
+import "../../styles/admin-content.css";
+import { RESEND_DAILY_LIMIT } from "../../lib/email/quota";
+import { emailSenderFor } from "../../lib/email/sender";
+import { lagosOrdinalDay, spokenTime } from "../../lib/lagos-time";
+import { THANK_YOU_EMAIL_RESERVE } from "../../lib/outbox/email";
+import { CONTACT_EMAIL } from "../../lib/site";
+import { thankYouRecipients, type ThankYouRecipient } from "../../lib/thank-you/recipients";
+import { queueThankYouEmails, sendThankYouTestBatch, thankYouStatus, type ThankYouState } from "../../lib/thank-you/send";
+
+// Thank-you Emails (docs/specs/thank-you-emails.md): read the list, send the
+// test batch to hello@, then send to everyone once. Afterwards the page is the
+// record of who was sent one and whether it arrived.
+
+export const prerender = false;
+
+const me = Astro.locals.staff;
+if (!me) return Astro.redirect("/signin", 303);
+
+const DRIVE_LINK_MESSAGE = "Paste the Google Drive link to the photos and videos. It starts with https://drive.google.com/.";
+
+let driveLink = "";
+let skip = new Set<string>();
+let errors: string[] = [];
+let tested: string | null = null;
+
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	driveLink = String(form.get("driveLink") ?? "").trim();
+	skip = new Set(form.getAll("skip").map(String));
+	const now = Date.now();
+
+	if (form.get("action") === "test") {
+		const result = await sendThankYouTestBatch({ db: env.DB, sender: emailSenderFor(env) }, driveLink, now);
+		if (result.ok) tested = `${result.sent} test emails sent to ${CONTACT_EMAIL}. Read every one on your phone before you send to everyone.`;
+		else if (result.reason === "drive-link") errors = [DRIVE_LINK_MESSAGE];
+		else if (result.reason === "quota") errors = [`Today's ${RESEND_DAILY_LIMIT} emails are used up, so the test batch stopped after ${result.sent}. Try again after 1am.`];
+		else errors = [`An email did not send, so the test batch stopped after ${result.sent}. Try again in a few minutes.`];
+	} else {
+		if (form.get("confirmed") !== "yes") errors.push("Tick the box once you have read the test batch on your phone.");
+		if (errors.length === 0) {
+			const result = await queueThankYouEmails(env.DB, { driveLink, skip: [...skip], adminId: me.id }, now);
+			if (result.ok) return Astro.redirect(`/admin/thank-you?queued=${result.queued}&skipped=${result.skipped}`, 303);
+			errors = [DRIVE_LINK_MESSAGE];
+		}
+	}
+	if (errors.length > 0) Astro.response.status = 422;
+}
+
+const status = await thankYouStatus(env.DB);
+const sentAlready = status.length > 0;
+const recipients: ThankYouRecipient[] = sentAlready ? [] : await thankYouRecipients(env.DB);
+const queued = Astro.url.searchParams.get("queued");
+const skippedNow = Astro.url.searchParams.get("skipped");
+
+const count = <T,>(items: T[], test: (item: T) => boolean) => items.filter(test).length;
+const states: [ThankYouState, string][] = [
+	["sent", "Sent"],
+	["waiting", "Waiting"],
+	["failed", "Failed"],
+	["skipped", "Skipped"],
+];
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+const audienceLabel = (r: ThankYouRecipient) => (r.audience === "child" ? "child's pass" : r.audience === "ticket" ? "Ticket holder" : "");
+const moment = (r: ThankYouRecipient) =>
+	r.version === "A"
+		? `${spokenTime(r.gateAt!)}, number ${r.morningPlace}${r.alsoRave ? ", The Rave too" : ""}${r.children.length > 0 ? `, with ${r.children.join(", ")}` : ""}`
+		: r.version === "B"
+			? spokenTime(r.gateAt!)
+			: r.signedUpAt === null
+				? "did not come"
+				: `signed up ${spokenTime(r.signedUpAt)} on ${lagosOrdinalDay(r.signedUpAt)}`;
+---
+
+<Staff title="Thank-you Emails">
+	<h1>Thank-you Emails</h1>
+	<p class="muted">
+		One email to every address that signed up, with that person's own minute from Saturday 5th December. Email A goes to people who came to
+		the Morning Workout, B to people who came only to The Rave, C to people who signed up and did not come. Replies go to{" "}
+		{CONTACT_EMAIL}.
+	</p>
+
+	{
+		queued !== null && (
+			<p class="notice" data-kind="ok" role="status">
+				{plural(Number(queued), "Thank-you Email", "Thank-you Emails")} queued
+				{Number(skippedNow) > 0 && `, ${plural(Number(skippedNow), "address", "addresses")} skipped`}. Up to {RESEND_DAILY_LIMIT - THANK_YOU_EMAIL_RESERVE} go out each day, A first.
+			</p>
+		)
+	}
+	{
+		tested && (
+			<p class="notice" data-kind="ok" role="status">
+				{tested}
+			</p>
+		)
+	}
+	{
+		errors.length > 0 && (
+			<div class="notice" data-kind="error" role="alert" data-error-summary tabindex="-1">
+				<p>Nothing was sent.</p>
+				<ul>
+					{errors.map((e) => (
+						<li>{e}</li>
+					))}
+				</ul>
+			</div>
+		)
+	}
+
+	{
+		sentAlready ? (
+			<>
+				<h2>Where they stand</h2>
+				<ul class="totals">
+					{states.map(([state, label]) => (
+						<li>
+							<strong>{count(status, (s) => s.state === state)}</strong> {label}
+						</li>
+					))}
+				</ul>
+				<table class="list" aria-label="Thank-you Emails">
+					<thead>
+						<tr>
+							<th scope="col">Email</th>
+							<th scope="col">Address</th>
+							<th scope="col">Name</th>
+							<th scope="col">State</th>
+						</tr>
+					</thead>
+					<tbody>
+						{status.map((s) => (
+							<tr>
+								<td>{s.version}</td>
+								<td class="address">{s.email}</td>
+								<td>{s.name}</td>
+								<td>{states.find(([state]) => state === s.state)?.[1]}</td>
+							</tr>
+						))}
+					</tbody>
+				</table>
+			</>
+		) : (
+			<form method="post" class="stack" novalidate>
+				<label>
+					Google Drive link to the photos and videos
+					<input name="driveLink" type="url" inputmode="url" value={driveLink} placeholder="https://drive.google.com/..." autocomplete="off" required />
+				</label>
+				<p class="muted">Open the link on a phone that is not signed in to Google first, to check anyone with it can see the photos.</p>
+
+				<h2>1. Send the test batch</h2>
+				<p class="muted">Seven emails to {CONTACT_EMAIL}, one of each version, with made-up names and times.</p>
+				<button type="submit" name="action" value="test" class="button">Send the test batch</button>
+
+				<h2>2. Send to everyone</h2>
+				<p>
+					{plural(recipients.length, "address", "addresses")}: {count(recipients, (r) => r.version === "A")} get A,{" "}
+					{count(recipients, (r) => r.version === "B")} get B, {count(recipients, (r) => r.version === "C")} get C. Tick Skip for any
+					address that should get nothing. Each address can only ever be sent one.
+				</p>
+				<label class="check">
+					<input type="checkbox" name="confirmed" value="yes" />
+					I have read the test batch on my phone
+				</label>
+				<button type="submit" name="action" value="send" class="button">Send to everyone</button>
+
+				<table class="list" aria-label="Who gets which email">
+					<thead>
+						<tr>
+							<th scope="col">Skip</th>
+							<th scope="col">Email</th>
+							<th scope="col">Address</th>
+							<th scope="col">Greets</th>
+							<th scope="col">Their moment</th>
+						</tr>
+					</thead>
+					<tbody>
+						{recipients.map((r) => (
+							<tr>
+								<td>
+									<input type="checkbox" name="skip" value={r.email} checked={skip.has(r.email)} aria-label={`Skip ${r.email}`} />
+								</td>
+								<td>
+									{r.version}
+									{audienceLabel(r) && <span class="muted"> ({audienceLabel(r)})</span>}
+								</td>
+								<td class="address">{r.email}</td>
+								<td>{r.name}</td>
+								<td>{moment(r)}</td>
+							</tr>
+						))}
+					</tbody>
+				</table>
+			</form>
+		)
+	}
+</Staff>
+
+<style>
+	.totals {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-5);
+		list-style: none;
+		padding: 0;
+	}
+
+	.address {
+		overflow-wrap: anywhere;
+	}
+</style>

@@ -1,0 +1,175 @@
+---
+import { env } from "cloudflare:workers";
+import { EmailMessage } from "cloudflare:email";
+import Staff from "../../layouts/Staff.astro";
+import { forbidden } from "../../lib/auth/refusals";
+import { field } from "../../lib/content/admin";
+import { lagosTime } from "../../lib/lagos-time";
+import {
+	type EmailStatus,
+	emailEnquiry,
+	emailRoutingMailer,
+	ENQUIRY_KINDS,
+	ENQUIRY_SENDER,
+	enquiryRecipients,
+	listEnquiries,
+	markEnquiryHandled,
+	MAX_RECIPIENTS,
+	setEnquiryRecipients,
+} from "../../lib/partners/enquiries";
+import "../../styles/admin-content.css";
+
+export const prerender = false;
+
+const me = Astro.locals.staff;
+if (!me) return Astro.redirect("/signin", 303);
+
+const MESSAGES: Record<string, string> = {
+	"saved-ok": "Saved. Each new enquiry will be sent to these addresses.",
+	"invalid-addresses": "Each line must be one email address.",
+	"too-many": `Enter at most ${MAX_RECIPIENTS} addresses.`,
+	sent: "Sent to the team's inboxes.",
+	failed: "Cloudflare would not deliver to at least one address. Check each one shows Verified in Email Routing, then send again.",
+	"not-sent": "Not sent: add at least one address under \"Who receives each enquiry\" first.",
+	busy: "That enquiry has already been sent to the team, or is being sent now.",
+	handled: "Marked handled. It no longer counts as new on the Admin home.",
+	"already-handled": "Someone had already marked that enquiry handled.",
+	"not-found": "That enquiry is not on the list, so nothing was marked.",
+};
+
+let code = Astro.url.searchParams.get("m") ?? "";
+let keptAddresses: string | null = null;
+
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	const action = field(form, "action");
+	if (action === "recipients") {
+		const text = field(form, "addresses") ?? "";
+		const result = await setEnquiryRecipients(env.DB, text, me.id, Date.now());
+		if (result.ok) return Astro.redirect("/admin/partners?m=saved-ok", 303);
+		code = result.reason === "invalid" ? "invalid-addresses" : "too-many";
+		keptAddresses = text;
+		Astro.response.status = 422;
+	} else if (action === "email") {
+		const id = Number(field(form, "id"));
+		const outcome = Number.isInteger(id)
+			? await emailEnquiry({ db: env.DB, mailer: emailRoutingMailer(env.SEND_EMAIL, EmailMessage) }, id, Date.now())
+			: "busy";
+		return Astro.redirect(`/admin/partners?m=${outcome}`, 303);
+	} else if (action === "handled") {
+		const id = Number(field(form, "id"));
+		const result = Number.isSafeInteger(id) ? await markEnquiryHandled(env.DB, id, me, Date.now()) : ({ ok: false, reason: "not-found" } as const);
+		if (!result.ok && result.reason === "forbidden") return forbidden();
+		return Astro.redirect(`/admin/partners?m=${result.ok ? "handled" : result.reason}#enquiry-${id}`, 303);
+	}
+}
+
+const recipients = await enquiryRecipients(env.DB);
+const enquiries = await listEnquiries(env.DB);
+const message = MESSAGES[code];
+
+const STATUS: Record<EmailStatus, string> = {
+	pending: "Not yet sent to the team",
+	sending: "Sending to the team now",
+	sent: "Sent to the team",
+	failed: "Could not be sent to the team",
+	"not-sent": "Not sent to the team: no addresses were set",
+};
+// An enquiry still waiting 2 minutes after it arrived was never picked up (its send was cut off), so it can be sent again too.
+const STUCK_MS = 2 * 60_000;
+const canRetry = (status: EmailStatus, createdAt: number) =>
+	status === "failed" || status === "not-sent" || (status === "pending" && Date.now() - createdAt > STUCK_MS);
+---
+
+<Staff title="Partner enquiries">
+	<h1>Partner enquiries</h1>
+	<p class="muted">Every enquiry from the Partners page is kept here, and a copy is sent to the team's inboxes below. To answer, reply to that email: it goes straight to the person who asked.</p>
+	<p class="muted">Once someone has replied to an enquiry, mark it handled so it stops counting as new on the Admin home.</p>
+	{
+		message && (
+			<p class="notice" data-kind={code === "saved-ok" || code === "sent" || code === "handled" ? "ok" : "error"} role="status">
+				{message}
+			</p>
+		)
+	}
+
+	<h2>Who receives each enquiry</h2>
+	{
+		recipients.length === 0 ? (
+			<p class="notice" data-kind="error">No addresses are set, so enquiries are kept here but nobody is sent a copy.</p>
+		) : (
+			<p class="muted">Each enquiry is sent from {ENQUIRY_SENDER} to: {recipients.join(", ")}.</p>
+		)
+	}
+	<form method="post" class="stack">
+		<input type="hidden" name="action" value="recipients" />
+		<label>
+			Addresses that get each enquiry
+			<span class="hint">These are the saved addresses. To change them, edit the list and save: one per line, up to {MAX_RECIPIENTS}. Each must first be added and verified in Cloudflare Email Routing, or its email fails.</span>
+			<textarea name="addresses" rows="3" autocomplete="off" spellcheck="false">{keptAddresses ?? recipients.join("\n")}</textarea>
+		</label>
+		<button type="submit" class="button">Save addresses</button>
+	</form>
+
+	<h2>Enquiries</h2>
+	{enquiries.length === 0 && <p class="muted">No enquiries yet.</p>}
+	<ol class="entries">
+		{
+			enquiries.map((e) => (
+				<li data-enquiry-id={e.id} id={`enquiry-${e.id}`} data-handled={e.handled ? "true" : undefined}>
+					<p class="title">
+						{e.name}
+						{e.organisation && <span>, {e.organisation}</span>}
+					</p>
+					<p class="meta">
+						{ENQUIRY_KINDS[e.kind]} · {lagosTime(e.createdAt)} · <a href={`mailto:${e.email}`}>{e.email}</a>
+						{e.phone && <span> · +{e.phone}</span>}
+					</p>
+					<p class="body">{e.message}</p>
+					<div class="actions">
+						<span data-email-status data-status={e.emailStatus}>
+							{STATUS[e.emailStatus]}
+						</span>
+						{e.emailError && <span class="muted">({e.emailError})</span>}
+						{canRetry(e.emailStatus, e.createdAt) && (
+							<form method="post">
+								<input type="hidden" name="action" value="email" />
+								<input type="hidden" name="id" value={e.id} />
+								<button type="submit" class="link">
+									Send to the team again
+								</button>
+							</form>
+						)}
+					</div>
+					<div class="actions" data-handled-status>
+						{e.handled ? (
+							<span class="muted">
+								Handled: marked by {e.handled.byName} on {lagosTime(e.handled.at)}
+							</span>
+						) : (
+							<form method="post">
+								<input type="hidden" name="action" value="handled" />
+								<input type="hidden" name="id" value={e.id} />
+								<button type="submit" class="button" aria-label={`Mark handled: ${e.name}`}>
+									Mark handled
+								</button>
+							</form>
+						)}
+					</div>
+				</li>
+			))
+		}
+	</ol>
+</Staff>
+
+<style>
+	.body {
+		margin: 0;
+		white-space: pre-line;
+		overflow-wrap: anywhere;
+	}
+
+	[data-status="failed"] {
+		font-weight: var(--weight-heavy);
+	}
+</style>

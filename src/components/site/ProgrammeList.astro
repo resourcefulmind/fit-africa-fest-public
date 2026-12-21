@@ -1,0 +1,44 @@
+---
+import type { ProgrammeItem } from "../../lib/content/programme";
+import { formatLagosTime } from "../../lib/event";
+
+interface Props {
+	items: ProgrammeItem[];
+}
+
+const { items } = Astro.props;
+
+/** The time column: a Lagos time or range, the Admin's label while unknown, or TBC. */
+function when(item: ProgrammeItem): string {
+	if (item.startsAt === null) return item.label ?? "Time TBC";
+	const start = formatLagosTime(item.startsAt);
+	return item.endsAt === null ? start : `${start} to ${formatLagosTime(item.endsAt)}`;
+}
+
+const anyUntimed = items.some((item) => item.startsAt === null);
+---
+
+{
+	items.length > 0 && (
+		<ol class="prog" data-programme>
+			{items.map((item) => (
+				<li>
+					<span class="t">
+						{item.startsAt !== null ? <time datetime={new Date(item.startsAt).toISOString()}>{when(item)}</time> : when(item)}
+					</span>
+					<span class="n">{item.title}</span>
+					{item.description && <span class="d">{item.description}</span>}
+				</li>
+			))}
+		</ol>
+	)
+}
+{
+	(items.length === 0 || anyUntimed) && (
+		<p class="empty">
+			{items.length === 0
+				? "Session times are being finalised and will appear here. Workouts in the morning, a rave at night."
+				: "Some session times are still being finalised and will appear here."}
+		</p>
+	)
+}

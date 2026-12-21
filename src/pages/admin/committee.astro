@@ -1,0 +1,232 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../layouts/Staff.astro";
+import { linkOrigin } from "../../lib/auth/link-origin";
+import { committeeMembers, issueCommitteeGuests, MAX_COMMITTEE_GUESTS, type CommitteeField } from "../../lib/committee/issue";
+import { committeeMessage, ticketUrl, whatsappShareLink } from "../../lib/sales/whatsapp";
+
+export const prerender = false;
+
+const me = Astro.locals.staff;
+if (!me) return Astro.redirect("/signin", 303);
+
+const MESSAGES: Record<CommitteeField, string> = {
+	memberName: "Enter the committee member's name, up to 60 characters.",
+	memberPhone: "Check the phone number: a Nigerian mobile such as 0803 123 4567, or + and the country code.",
+	memberEmail: "Check the email address, or leave it empty.",
+	guests: `Enter how many guests, from 1 to ${MAX_COMMITTEE_GUESTS}.`,
+	issueId: "This form had expired, so nothing was issued. Check the details and press Issue again.",
+};
+
+let values = { issueId: crypto.randomUUID() as string, memberName: "", memberPhone: "", memberEmail: "", guests: "5" };
+let invalid: CommitteeField[] = [];
+let refusal: string | null = null;
+
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	const text = (key: string) => String(form.get(key) ?? "");
+	values = { issueId: text("issueId"), memberName: text("memberName"), memberPhone: text("memberPhone"), memberEmail: text("memberEmail"), guests: text("guests") };
+	const guests = values.guests.trim() === "" ? Number.NaN : Number(values.guests);
+
+	const result = await issueCommitteeGuests(
+		env.DB,
+		{ issueId: values.issueId, adminId: me.id, memberName: values.memberName, memberPhone: values.memberPhone, memberEmail: values.memberEmail, guests },
+		Date.now(),
+	);
+	if (result.ok) {
+		const by = values.memberEmail.trim() ? "email" : "none";
+		return Astro.redirect(`/admin/committee?issued=${result.tickets.length}&for=${encodeURIComponent(values.memberName.trim())}&by=${by}`, 303);
+	}
+	if (result.reason === "sold-out") {
+		refusal = result.placesLeft === 1 ? "Only 1 Place is free, so nothing was issued." : `Only ${result.placesLeft} Places are free, so nothing was issued.`;
+	} else {
+		invalid = result.fields;
+	}
+	Astro.response.status = 422;
+	// A refused issue wrote nothing; a fresh id keeps an expired form from blocking the retry.
+	if (invalid.includes("issueId")) values.issueId = crypto.randomUUID();
+}
+
+const members = await committeeMembers(env.DB);
+const origin = linkOrigin(env.SITE_URL, Astro.url);
+const issued = Astro.request.method === "GET" ? Number(Astro.url.searchParams.get("issued")) : 0;
+const issuedFor = Astro.url.searchParams.get("for") ?? "";
+const emailed = Astro.url.searchParams.get("by") === "email";
+const total = members.reduce((sum, m) => sum + m.tickets.length, 0);
+const errorId = (field: CommitteeField) => (invalid.includes(field) ? `${field}-error` : undefined);
+const shownPhone = (phone: string) => {
+	const nigerian = /^234(\d{3})(\d{3})(\d{4})$/.exec(phone);
+	return nigerian ? `0${nigerian[1]} ${nigerian[2]} ${nigerian[3]}` : `+${phone}`;
+};
+---
+
+<Staff title="Committee Guests">
+	<h1>Committee Guests</h1>
+	<p class="muted">
+		Free guest Tickets for members of the Organising Committee. Each is a full Ticket for the Morning Workout and The Rave, takes a
+		Place, and costs nothing: it is in no Rep's balance and no takings.
+	</p>
+
+	{
+		issued > 0 && (
+			<p class="notice" data-kind="ok" role="status">
+				{issued === 1 ? "1 guest Ticket" : `${issued} guest Tickets`} issued for {issuedFor}.{" "}
+				{emailed
+					? "Each is on its way by email; send them on WhatsApp too from the list below."
+					: "No email was given, so send them on WhatsApp from the list below."}
+			</p>
+		)
+	}
+	{
+		(refusal || invalid.length > 0) && (
+			<div class="notice" data-kind="error" role="alert" data-error-summary tabindex="-1">
+				<p>No guest Tickets were issued.</p>
+				<ul>
+					{refusal && <li>{refusal}</li>}
+					{invalid.map((field) => (
+						<li>{MESSAGES[field]}</li>
+					))}
+				</ul>
+			</div>
+		)
+	}
+
+	<h2>Issue guest Tickets</h2>
+	<p class="muted">The Tickets are named after the member, such as "Ada's Guest 1", and all go to the member's phone and email to forward.</p>
+	<form method="post" class="stack" novalidate>
+		<input type="hidden" name="issueId" value={values.issueId} />
+		<label>
+			Committee member's name
+			<input
+				name="memberName"
+				value={values.memberName}
+				autocomplete="off"
+				required
+				maxlength="60"
+				aria-invalid={invalid.includes("memberName") ? "true" : undefined}
+				aria-describedby={errorId("memberName")}
+			/>
+		</label>
+		{invalid.includes("memberName") && <p id="memberName-error" class="field-error">{MESSAGES.memberName}</p>}
+
+		<label>
+			Their phone
+			<input
+				name="memberPhone"
+				type="tel"
+				inputmode="tel"
+				value={values.memberPhone}
+				autocomplete="off"
+				required
+				aria-invalid={invalid.includes("memberPhone") ? "true" : undefined}
+				aria-describedby={errorId("memberPhone")}
+			/>
+		</label>
+		{invalid.includes("memberPhone") && <p id="memberPhone-error" class="field-error">{MESSAGES.memberPhone}</p>}
+
+		<label>
+			Their email (optional)
+			<input
+				name="memberEmail"
+				type="email"
+				inputmode="email"
+				value={values.memberEmail}
+				autocomplete="off"
+				aria-invalid={invalid.includes("memberEmail") ? "true" : undefined}
+				aria-describedby={errorId("memberEmail")}
+			/>
+		</label>
+		{invalid.includes("memberEmail") && <p id="memberEmail-error" class="field-error">{MESSAGES.memberEmail}</p>}
+
+		<label>
+			How many guests
+			<input
+				name="guests"
+				type="number"
+				inputmode="numeric"
+				min="1"
+				max={MAX_COMMITTEE_GUESTS}
+				value={values.guests}
+				required
+				aria-invalid={invalid.includes("guests") ? "true" : undefined}
+				aria-describedby={errorId("guests")}
+			/>
+		</label>
+		{invalid.includes("guests") && <p id="guests-error" class="field-error">{MESSAGES.guests}</p>}
+
+		<button type="submit" class="button">Issue guest Tickets</button>
+	</form>
+
+	<h2>Issued</h2>
+	{
+		members.length === 0 ? (
+			<p>None yet.</p>
+		) : (
+			<>
+				<p class="muted">{total === 1 ? "1 Committee Guest" : `${total} Committee Guests`} in all.</p>
+				<ul class="members" aria-label="Committee members">
+					{members.map((m) => (
+						<li>
+							<p class="who">
+								<strong>{m.name}</strong>
+								<span class="muted">
+									{m.tickets.length === 1 ? "1 guest" : `${m.tickets.length} guests`}, {shownPhone(m.phone)}
+									{m.email && `, ${m.email}`}
+								</span>
+							</p>
+							<p>
+								<a
+									class="button"
+									href={whatsappShareLink(
+										m.phone,
+										committeeMessage(
+											m.name,
+											m.tickets.map((t) => ticketUrl(origin, t.code)),
+										),
+									)}
+									target="_blank"
+									rel="noopener"
+								>
+									Send {m.name} all {m.tickets.length === 1 ? "1 ticket" : `${m.tickets.length} tickets`} on WhatsApp
+								</a>
+							</p>
+							<ol class="tickets">
+								{m.tickets.map((t) => (
+									<li>
+										<a href={`/admin/guests/${t.registrationId}`}>{t.name}</a>
+									</li>
+								))}
+							</ol>
+						</li>
+					))}
+				</ul>
+			</>
+		)
+	}
+</Staff>
+
+<style>
+	.members {
+		list-style: none;
+		padding: 0;
+		border-top: 1px solid var(--color-line-on-ink);
+	}
+
+	.members > li {
+		padding: var(--space-4) 0;
+		border-bottom: 1px solid var(--color-line-on-ink);
+	}
+
+	.who {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-2);
+		align-items: baseline;
+		overflow-wrap: anywhere;
+	}
+
+	.tickets {
+		margin: var(--space-3) 0 0;
+		padding-left: var(--space-5);
+	}
+</style>

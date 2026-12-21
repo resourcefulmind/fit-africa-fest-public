@@ -1,0 +1,1883 @@
+---
+import { env } from "cloudflare:workers";
+import FocusErrorSummary from "../../components/FocusErrorSummary.astro";
+import TurnstileOnDemand from "../../components/TurnstileOnDemand.astro";
+import InvitedBy from "../../components/site/InvitedBy.astro";
+import Logo from "../../components/site/Logo.astro";
+import Base from "../../layouts/Base.astro";
+import { linkOrigin } from "../../lib/auth/link-origin";
+import { naira } from "../../lib/money";
+import { checkoutAvailability, startPayment, type CheckoutAvailability } from "../../lib/online/checkout";
+import { createHold, readRegistration, type RegisterField } from "../../lib/online/hold";
+import { paystackFee, withPaystackFee } from "../../lib/online/fee";
+import { amountDueKobo, roomAvailability } from "../../lib/rooms/rooms";
+import { paystackFrom } from "../../lib/online/paystack";
+import { placesLeft } from "../../lib/sales/places";
+import { THE_SWEAT } from "../../lib/event";
+import { salesOpenInWords, spokenDayTime, spokenTime } from "../../lib/lagos-time";
+import { createSweatPass, readSweatPass, sweatPassesOpen, sweatPassForUpgrade, type SweatPassField } from "../../lib/sweat/passes";
+import { checkCode, discountKobo, isCodeRefusal, PROMOTER_LIMITS, promoterInvite, typedCode, type AppliedCode, type CodeRefusal } from "../../lib/promoters/promoters";
+import { getSettings } from "../../lib/settings";
+import { squadAvailability } from "../../lib/squads/hold";
+import { CONTACT_EMAIL, SQUAD_PATH, TERMS_PATH, VENUE } from "../../lib/site";
+import { lastDayBefore } from "../../lib/stay";
+import { verifyTurnstile } from "../../lib/turnstile";
+
+export const prerender = false;
+
+const siteKey = String(env.TURNSTILE_SITE_KEY ?? "");
+const paystack = paystackFrom(env);
+const configured = { paystack: paystack !== null, botCheck: siteKey !== "" && Boolean(env.TURNSTILE_SECRET_KEY) };
+
+type Field = RegisterField | "terms";
+const MESSAGES: Record<Field, string> = {
+	name: "Enter your full name, up to 100 characters.",
+	phone: "Check your phone number: a Nigerian mobile such as 0803 123 4567, or + and the country code.",
+	email: "Enter the email address your ticket should go to.",
+	plusOneName: "Enter your Plus-One's full name, up to 100 characters.",
+	plusOnePhone: "Check your Plus-One's phone number: a Nigerian mobile such as 0803 123 4567, or + and the country code.",
+	plusOneEmail: "Check your Plus-One's email address, or leave it empty.",
+	terms: "Tick the box to agree to the Terms and Privacy.",
+};
+
+const text = (form: FormData, name: string) => {
+	const value = form.get(name);
+	return typeof value === "string" ? value : "";
+};
+
+let values = { name: "", phone: "", email: "", plusOne: false, plusOneName: "", plusOnePhone: "", plusOneEmail: "", mailingList: false, terms: false, room: false };
+let problems: Field[] = [];
+let refusal: string | null = null;
+
+// A Promoter Code (docs/specs/promoter-codes.md): from a club's link (?code=), the
+// "Have a code?" field, or the Promoter a Free Workout Pass came through.
+const CODE_MESSAGES: Record<CodeRefusal["reason"], string> = {
+	"code-unknown": "We don't recognise that code. Check it with whoever gave it to you, or remove it to pay the full price.",
+	"code-ended": "That code has ended. Remove it to pay the full price.",
+	"code-used-up": "That code has been used as many times as it can be. Remove it to pay the full price.",
+};
+let codeTyped = "";
+let applied: AppliedCode | null = null;
+let codeProblem: string | null = null;
+// Pay was pressed with a code whose price the Guest had not seen: show it first, charge nothing.
+let priceToCheck = false;
+
+// "I'm in for the rave" on an adult's Sweat Pass (#44) opens this form with the holder's details in.
+const fromPass = Astro.request.method === "GET" ? await sweatPassForUpgrade(env.DB, Astro.url.searchParams.get("pass") ?? "", Date.now()) : null;
+if (fromPass) values = { ...values, name: fromPass.name, phone: fromPass.phone, email: fromPass.email };
+if (Astro.request.method === "GET") codeTyped = (Astro.url.searchParams.get("code") ?? fromPass?.promoterCode ?? "").slice(0, PROMOTER_LIMITS.typed);
+
+const now = Date.now();
+// One page, two ways in (docs/specs/sweat-pass.md): the Morning Workout, free, or the whole day with the after party, paid.
+const form = Astro.request.method === "POST" ? await Astro.request.formData() : null;
+// A code's discounted price may still fit under the Paystack limit when the full price does not.
+const codeForCheckout = form ? (typeof form.get("code") === "string" ? String(form.get("code")) : "") : codeTyped;
+let availability: CheckoutAvailability = await checkoutAvailability(env.DB, configured, now, codeForCheckout);
+// A field named "action" would shadow form.action in the browser, so the choice travels as "choice".
+const sweatPost = form?.get("choice") === "sweat";
+const sweatOpen = configured.botCheck && sweatPassesOpen(now);
+// The Free Workout Pass is the main way in, so a bare /register opens on it.
+// The paid form opens for a paid POST, a "Get a ticket" link (?for=rave), an
+// upgrade from a pass (?pass=), a return from Paystack (?cancelled=1), and once
+// the free morning has closed.
+const params = Astro.url.searchParams;
+const askedForTicket = params.get("for") === "rave" || params.has("pass") || params.has("cancelled");
+// Once the morning has closed, every way in opens the ticket, ?for=sweat included.
+const showSweat = sweatPost || (!form && sweatPassesOpen(now) && (params.get("for") === "sweat" || (!askedForTicket && sweatOpen)));
+
+type SweatProblem = SweatPassField | "terms";
+const SWEAT_MESSAGES: Record<SweatProblem, string> = {
+	name: "Enter the full name of the person coming, up to 100 characters.",
+	phone: "Check the phone number: a Nigerian mobile such as 0803 123 4567, or + and the country code.",
+	email: "Enter the email address the Free Workout Pass should go to.",
+	terms: "Tick the box to agree to the Terms and Privacy.",
+};
+let sweat = { name: "", phone: "", email: "", forMinor: false, mailingList: false, terms: false };
+let sweatProblems: SweatProblem[] = [];
+let sweatRefusal: string | null = null;
+let sweatResent: string | null = null;
+
+if (form && sweatPost) {
+	sweat = {
+		name: text(form, "name"),
+		phone: text(form, "phone"),
+		email: text(form, "email"),
+		forMinor: form.get("forMinor") === "yes",
+		mailingList: form.get("mailingList") === "yes",
+		terms: form.get("terms") === "yes",
+	};
+	codeTyped = text(form, "code").slice(0, PROMOTER_LIMITS.typed);
+	if (!sweatOpen) {
+		Astro.response.status = 409;
+	} else {
+		// Field mistakes first: they cost nothing to check and keep the Turnstile token unspent.
+		const read = readSweatPass(sweat);
+		sweatProblems = [...(read.ok ? [] : read.fields), ...(sweat.terms ? [] : (["terms"] as const))];
+		if (sweatProblems.length === 0) {
+			const check = await verifyTurnstile(text(form, "cf-turnstile-response"), {
+				secret: env.TURNSTILE_SECRET_KEY,
+				remoteIp: Astro.request.headers.get("CF-Connecting-IP"),
+				expected: { action: "sweat", hostnames: [Astro.url.hostname] },
+			});
+			if (!check.ok) {
+				const person = check.reason === "missing-token" || check.reason === "rejected";
+				if (!person) console.error("turnstile", check.reason);
+				sweatRefusal = person
+					? "We could not confirm you are a person. Wait for the check above the button to finish, then press it again."
+					: "Free Workout Passes cannot be made right now. Please try again in a few minutes.";
+			} else {
+				const made = await createSweatPass(env.DB, { ...sweat, code: codeTyped }, now);
+				if (made.ok) {
+					return new Response(null, { status: 303, headers: { Location: `/t/${made.code}`, "Cache-Control": "no-store" } });
+				}
+				if (made.reason === "already-has-one") sweatResent = made.maskedEmail;
+				else if (made.reason === "invalid") sweatProblems = made.fields;
+				else sweatRefusal = "Free Workout Passes have closed: the Morning Workout has ended.";
+			}
+		}
+		Astro.response.status = sweatResent ? 200 : 422;
+	}
+} else if (form && availability.open && paystack !== null) {
+	values = {
+		name: text(form, "name"),
+		phone: text(form, "phone"),
+		email: text(form, "email"),
+		plusOne: form.get("plusOne") === "yes",
+		plusOneName: text(form, "plusOneName"),
+		plusOnePhone: text(form, "plusOnePhone"),
+		plusOneEmail: text(form, "plusOneEmail"),
+		mailingList: form.get("mailingList") === "yes",
+		terms: form.get("terms") === "yes",
+		room: form.get("room") === "yes",
+	};
+	// Apply and Remove reload the form with the price for the code; only Pay holds
+	// Places, and only at a price the Guest has seen: a code typed or changed
+	// since the last Apply reloads with its price instead.
+	const intent = form.get("intent");
+	codeTyped = intent === "remove" ? "" : text(form, "code").slice(0, PROMOTER_LIMITS.typed);
+	priceToCheck = intent !== "apply" && intent !== "remove" && typedCode(codeTyped) !== typedCode(text(form, "appliedCode"));
+	const codeOnly = intent === "apply" || intent === "remove" || priceToCheck;
+	const input = {
+		name: values.name,
+		phone: values.phone,
+		email: values.email,
+		mailingList: values.mailingList,
+		plusOne: values.plusOne ? { name: values.plusOneName, phone: values.plusOnePhone, email: values.plusOneEmail } : null,
+		room: values.room,
+		code: codeTyped,
+	};
+
+	// Field mistakes first: they cost nothing to check and keep the Turnstile token unspent.
+	const read = readRegistration(input);
+	problems = codeOnly ? [] : [...(read.ok ? [] : read.fields), ...(values.terms ? [] : (["terms"] as const))];
+	if (!codeOnly && problems.length === 0) {
+		// Before the Hold, so a script cannot take Places and fake a Sold Out.
+		const check = await verifyTurnstile(text(form, "cf-turnstile-response"), {
+			secret: env.TURNSTILE_SECRET_KEY,
+			remoteIp: Astro.request.headers.get("CF-Connecting-IP"),
+			expected: { action: "register", hostnames: [Astro.url.hostname] },
+		});
+		if (!check.ok) {
+			if (check.reason === "missing-token" || check.reason === "rejected") {
+				refusal =
+					"We could not confirm you are a person, so nothing was charged. Wait for the check above the Pay button to finish, then press Pay again.";
+			} else {
+				console.error("turnstile", check.reason);
+				refusal = "Registration cannot start right now, so nothing was charged. Please try again in a few minutes.";
+			}
+		} else {
+			const hold = await createHold(env.DB, input, now);
+			if (hold.ok) {
+				const started = await startPayment(env.DB, paystack, hold.registrationId, linkOrigin(env.SITE_URL, Astro.url), now);
+				if (started.ok) {
+					return new Response(null, { status: 303, headers: { Location: started.authorizationUrl, "Cache-Control": "no-store" } });
+				}
+				refusal = `Paystack did not answer, so nothing was charged and we let your ${values.plusOne ? "places" : "place"} go. Please try again in a minute.`;
+			} else if (hold.reason === "one-place-left") {
+				refusal = "Only one place is left, so you cannot bring a Plus-One. Turn off \"I'm bringing someone\" to take the last place.";
+			} else if (hold.reason === "rooms-sold-out") {
+				refusal = "The last Deluxe Suite has just gone, so nothing was charged. You can still register without one.";
+				values.room = false;
+			} else if (hold.reason === "rooms-closed") {
+				refusal = "The last day to book a Deluxe Suite has passed, so nothing was charged. You can still register without one.";
+				values.room = false;
+			} else if (hold.reason === "sold-out" || hold.reason === "takings-limit") {
+				availability = { open: false, reason: hold.reason };
+			} else if (hold.reason === "not-open-yet") {
+				availability = await checkoutAvailability(env.DB, configured, now);
+			} else if (isCodeRefusal(hold)) {
+				// The reason shows under the code field, from the check below.
+				refusal = "Your code can no longer be used, so nothing was charged. See below the code.";
+			} else {
+				problems = hold.fields;
+			}
+		}
+	}
+	Astro.response.status = !availability.open ? 409 : codeOnly ? 200 : 422;
+} else if (form) {
+	Astro.response.status = 409;
+}
+Astro.response.headers.set("Cache-Control", "no-store");
+
+const settings = await getSettings(env.DB);
+const price = naira(settings.priceKobo);
+// A Squad (docs/specs/squads.md): a third way in, offered only while one can be started and paid online.
+const squadOffered = configured.paystack && configured.botCheck && (await squadAvailability(env.DB, now)).open;
+const squadPrice = naira(settings.squadPriceKobo);
+if (codeTyped.trim() !== "" && !showSweat) {
+	const checked = await checkCode(env.DB, codeTyped, now);
+	if (checked.ok) applied = checked;
+	else codeProblem = CODE_MESSAGES[checked.reason];
+}
+// The Ticket price after any Promoter Code: every total below is worked out from it; the room is never discounted.
+const ticketKobo = settings.priceKobo - (applied ? discountKobo(settings.priceKobo, applied.percent) : 0);
+const ticketPrice = naira(ticketKobo);
+// Who sent someone to the free form: any known code is credited there, so its Promoter is named.
+const invite = showSweat && codeTyped.trim() !== "" ? await promoterInvite(env.DB, codeTyped, now) : null;
+// Keeps a code across the choice links at the top.
+const codeQuery = codeTyped.trim() ? `&code=${encodeURIComponent(codeTyped.trim())}` : "";
+const changeDay = lastDayBefore(settings.changeDeadlineAt);
+const plusOneFits = (await placesLeft(env.DB, now)) >= 2;
+const rooms = await roomAvailability(env.DB, now);
+const roomPrice = rooms.state === "not-offered" ? null : naira(rooms.priceKobo);
+// What Paystack charges: the price plus its fee, which the Guest pays (fee.ts).
+const fee = naira(paystackFee(ticketKobo));
+const total = naira(withPaystackFee(ticketKobo));
+// With a room ticked, every total on the page shows these instead (CSS swaps them, no script needed).
+const withRoomKobo = rooms.state === "open" ? amountDueKobo({ priceKobo: ticketKobo, roomPriceKobo: rooms.priceKobo }, true) : null;
+const feeWithRoom = withRoomKobo === null ? fee : naira(paystackFee(withRoomKobo));
+const totalWithRoom = withRoomKobo === null ? total : naira(withPaystackFee(withRoomKobo));
+const cancelled = Astro.request.method === "GET" && Astro.url.searchParams.get("cancelled") === "1";
+
+const hasErrors = !showSweat && availability.open && (problems.length > 0 || refusal !== null);
+const sweatLine = `Accreditation from ${spokenTime(THE_SWEAT.accreditationAt)}, we move at ${spokenTime(THE_SWEAT.startsAt, { bare: true })}, done by ${spokenTime(THE_SWEAT.endsAt)}. Bring anyone aged 13 and over.`;
+const invalid = (name: Field) => problems.includes(name);
+const describedBy = (name: Field, hint?: string) => [hint, invalid(name) ? `${name}-error` : null].filter(Boolean).join(" ") || undefined;
+
+---
+
+<Base
+	title={`${hasErrors || (showSweat && (sweatProblems.length > 0 || sweatRefusal !== null)) ? "Error: " : ""}${showSweat ? "Sign up free" : "Get a ticket"} · Fit Africa Fest`}
+	description={`Sign up free for the Morning Workout at Fit Africa Fest, Saturday 5 December 2026 at ${VENUE.name}, Lagos. The after party is ${price} for you and an optional Plus-One.`}
+>
+	<header class="top">
+		<div class="in">
+			<a class="wordmark" href="/"><Logo kind="icon" class="wm-icon" />Fit Africa Fest</a>
+			<div class="meta"><span><b>FAF-03</b></span><span class="meta-date">Sat 05.12.26</span><span class="hide-s">Lagos</span></div>
+		</div>
+	</header>
+	<div class="stripe" aria-hidden="true"></div>
+
+	<main class:list={["page", { closed: showSweat || !availability.open, sweat: showSweat && sweatOpen }]}>
+		<div class="body">
+			<h1>Workout by day.<br />Rave by night.</h1>
+			<p class="lede">Fit Africa Fest, Saturday 5 December. The Morning Workout is free. The after party needs a ticket.</p>
+
+			<nav class="choice" aria-label="How you're coming">
+				<a class="opt" href={`/register?for=sweat${codeQuery}#sweat`} aria-current={showSweat ? "page" : undefined} data-choice="sweat">
+					<span class="opt-top">
+						<span class="opt-name">Free Workout Pass</span>
+						<span class="opt-price">Free</span>
+					</span>
+					<span class="opt-line">{sweatLine}</span>
+					{!sweatOpen ? (
+						<span class="opt-note">Free Workout Passes have closed</span>
+					) : showSweat ? (
+						<span class="opt-chosen">Chosen</span>
+					) : (
+						<span class="opt-go">Sign up free</span>
+					)}
+				</a>
+				<a class="opt" href={`/register?for=rave${codeQuery}#rave`} aria-current={showSweat ? undefined : "page"} data-choice="rave">
+					<span class="opt-top">
+						<span class="opt-name">Workout + after party</span>
+						<span class="opt-price">{price}</span>
+					</span>
+					<span class="opt-line">The Morning Workout, then the after party from 8pm till late. You and a Plus&#8209;One.</span>
+					{!availability.open && availability.reason === "not-open-yet" ? (
+						<span class="opt-note">Opens {spokenDayTime(availability.opensAt)}</span>
+					) : !showSweat ? (
+						// Chosen only while it can be bought; closed or sold out, the form below says why.
+						availability.open && <span class="opt-chosen">Chosen</span>
+					) : (
+						<span class="opt-go">Get a ticket</span>
+					)}
+				</a>
+				{squadOffered && (
+					<a class="opt" href={SQUAD_PATH} data-choice="squad">
+						<span class="opt-top">
+							<span class="opt-name">A Squad of 5</span>
+							<span class="opt-price">{squadPrice} for five</span>
+						</span>
+						<span class="opt-line">You pay once for you and 4 friends. Each of you gets your own ticket for the workout and the after party. No Plus&#8209;Ones.</span>
+						<span class="opt-go">Buy your Squad tickets</span>
+					</a>
+				)}
+			</nav>
+
+			{
+				showSweat ? (
+					<section id="sweat" class="part" aria-labelledby="sweat-heading">
+						{invite && <InvitedBy name={invite.name} />}
+						<h2 id="sweat-heading">Your Free Workout Pass</h2>
+						<p class="lede">
+							Free, for you or anyone you bring along aged 13 and over. It shows on screen straight away, and comes to your email and
+							WhatsApp too.
+						</p>
+						{!sweatOpen ? (
+							<div class="notice" data-closed="sweat">
+								<h2>{sweatPassesOpen(now) ? "Free Workout Passes open soon" : "Free Workout Passes have closed"}</h2>
+								<p>
+									{sweatPassesOpen(now)
+										? "You can't get a Free Workout Pass online just yet. Check back soon."
+										: "The Morning Workout has ended for this year. Thank you for coming."}{" "}
+									Questions? Email <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>.
+								</p>
+							</div>
+						) : sweatResent ? (
+							<div class="banner" role="status" data-sweat-resent>
+								<p>
+									<b>You already have a Free Workout Pass.</b> We've sent it again to {sweatResent}. Check that inbox, including spam.
+								</p>
+								<p>
+									Signing up a child aged 13 to 17 as well? Tick the box for a child and give their name.
+								</p>
+							</div>
+						) : (
+							<form id="sweat-form" method="post" action="/register?for=sweat" novalidate data-sweat>
+								<input type="hidden" name="choice" value="sweat" />
+								{codeTyped.trim() && <input type="hidden" name="code" value={codeTyped.trim()} />}
+								{(sweatProblems.length > 0 || sweatRefusal !== null) && (
+									<div class="problems" role="alert" tabindex="-1" data-error-summary>
+										<p>
+											<b>{sweatRefusal ?? "Check the highlighted fields:"}</b>
+										</p>
+										{sweatProblems.length > 0 && (
+											<ul>
+												{sweatProblems.map((p) => (
+													<li>
+														<a href={`#sweat-${p}`}>{SWEAT_MESSAGES[p]}</a>
+													</li>
+												))}
+											</ul>
+										)}
+									</div>
+								)}
+								<section class="step" aria-labelledby="step-sweat">
+									<div class="sh">
+										<h2 id="step-sweat">Who's coming?</h2>
+									</div>
+									<div class="fields">
+										<div class="f">
+											<label for="sweat-name">Full name</label>
+											<input
+												id="sweat-name"
+												name="name"
+												required
+												maxlength="100"
+												autocomplete="name"
+												placeholder="As it should read on the pass"
+												value={sweat.name}
+												aria-invalid={sweatProblems.includes("name") ? "true" : undefined}
+												aria-describedby={sweatProblems.includes("name") ? "sweat-name-error" : undefined}
+											/>
+											{sweatProblems.includes("name") && <p class="error" id="sweat-name-error">{SWEAT_MESSAGES.name}</p>}
+										</div>
+										<div class="two">
+											<div class="f">
+												<label for="sweat-phone">Phone</label>
+												<input
+													id="sweat-phone"
+													name="phone"
+													type="tel"
+													required
+													autocomplete="tel"
+													placeholder="0803 000 0000"
+													value={sweat.phone}
+													aria-invalid={sweatProblems.includes("phone") ? "true" : undefined}
+													aria-describedby={["sweat-phone-hint", sweatProblems.includes("phone") ? "sweat-phone-error" : null].filter(Boolean).join(" ")}
+												/>
+												<p class="hint" id="sweat-phone-hint">The pass comes here on WhatsApp.</p>
+												{sweatProblems.includes("phone") && <p class="error" id="sweat-phone-error">{SWEAT_MESSAGES.phone}</p>}
+											</div>
+											<div class="f">
+												<label for="sweat-email">Email</label>
+												<input
+													id="sweat-email"
+													name="email"
+													type="email"
+													required
+													maxlength="254"
+													autocomplete="email"
+													placeholder="you@example.com"
+													value={sweat.email}
+													aria-invalid={sweatProblems.includes("email") ? "true" : undefined}
+													aria-describedby={["sweat-email-hint", sweatProblems.includes("email") ? "sweat-email-error" : null].filter(Boolean).join(" ")}
+												/>
+												<p class="hint" id="sweat-email-hint">We send the pass here.</p>
+												{sweatProblems.includes("email") && <p class="error" id="sweat-email-error">{SWEAT_MESSAGES.email}</p>}
+											</div>
+										</div>
+									</div>
+								</section>
+
+								<div class="consent">
+									<label class="cb">
+										<input type="checkbox" name="forMinor" value="yes" checked={sweat.forMinor} />
+										<span>
+											I'm signing up a child aged 13 to 17 and I'm their parent or guardian. The phone and email above are mine.
+										</span>
+									</label>
+									<label class="cb">
+										<input type="checkbox" name="mailingList" value="yes" checked={sweat.mailingList} />
+										<span>Tell me about the next Fit Africa Fest.</span>
+									</label>
+									<label class="cb" id="sweat-terms">
+										<input
+											type="checkbox"
+											name="terms"
+											value="yes"
+											required
+											checked={sweat.terms}
+											aria-invalid={sweatProblems.includes("terms") ? "true" : undefined}
+											aria-describedby={sweatProblems.includes("terms") ? "sweat-terms-error" : undefined}
+										/>
+										<span>
+											I agree to the <a href={TERMS_PATH}>Terms and Privacy</a>.
+										</span>
+									</label>
+									{sweatProblems.includes("terms") && <p class="error" id="sweat-terms-error">{SWEAT_MESSAGES.terms}</p>}
+								</div>
+
+								<div class="cf-turnstile" data-sitekey={siteKey} data-action="sweat" data-theme="light" data-size="flexible" />
+								<button type="submit" class="pay sweat-go">Sign up free</button>
+							</form>
+						)}
+					</section>
+				) : (
+			<section id="rave" class="part" aria-labelledby="rave-heading">
+			<h2 id="rave-heading">Workout + after party</h2>
+			<p class="lede">
+				Your ticket is {price}, for you and, if you bring one, your Plus-One. The price is the same if you come alone. Your ticket shows
+				on screen as soon as you pay, and comes to your email too.
+			</p>
+
+			{
+				!availability.open ? (
+					<section class="notice" aria-labelledby="closed-heading" data-closed={availability.reason}>
+						{availability.reason === "sold-out" ? (
+							<>
+								<h2 id="closed-heading">Sold out</h2>
+								<p>
+									Every place is taken or being paid for. A place comes back when a payment is not made within 30 minutes,
+									so check again later.
+								</p>
+							</>
+						) : (
+							<>
+								<h2 id="closed-heading">
+									{availability.reason === "not-open-yet"
+										? "Online sales open soon"
+										: availability.reason === "takings-limit"
+											? "Register with a Rep"
+											: "Online payment opens soon"}
+								</h2>
+								<p>
+									{availability.reason === "not-open-yet" || availability.reason === "takings-limit" ? (
+										<>
+											{availability.reason === "not-open-yet"
+												? `Online sales open ${salesOpenInWords(availability.opensAt)}.`
+												: "Online payment has closed, but places are still available."}{" "}
+											A Rep, one of the committee members who sell in person, can register you now. Pay them in cash or by
+											transfer and they send your ticket on WhatsApp.
+										</>
+									) : (
+										<>
+											You can't pay online just yet. A Rep can register you today: pay them in cash or by transfer and they
+											send you your ticket.
+										</>
+									)}{" "}
+									Not sure who your Rep is? Email <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>.
+								</p>
+							</>
+						)}
+					</section>
+				) : (
+					<form id="register" method="post" action="/register?for=rave" novalidate data-register>
+						{/* First in the form, so Enter or a phone's Go key pays rather than pressing Apply or Remove code. */}
+						<button type="submit" class="vh" tabindex="-1" aria-hidden="true">Pay</button>
+						<input type="hidden" name="appliedCode" value={applied?.code ?? ""} />
+						{priceToCheck && applied && (
+							<p class="banner" role="status" data-price-check>
+								Your code is applied. Check the new price below, then press Pay.
+							</p>
+						)}
+						{cancelled && (
+							<p class="banner" role="status">
+								You left Paystack before paying, so nothing was charged. You can start again below.
+							</p>
+						)}
+						{fromPass && (
+							<p class="banner" role="status" data-from-pass>
+								Your details are in from your Free Workout Pass. Add a Plus-One if you're bringing someone, then pay.
+							</p>
+						)}
+						{hasErrors && (
+							<div class="problems" role="alert" tabindex="-1" data-error-summary>
+								<p>
+									<b>{refusal ?? "Check the highlighted fields:"}</b>
+								</p>
+								{problems.length > 0 && (
+									<ul>
+										{problems.map((p) => (
+											<li>
+												<a href={`#register-${p}`}>{MESSAGES[p]}</a>
+											</li>
+										))}
+									</ul>
+								)}
+							</div>
+						)}
+
+						<section class="step" aria-labelledby="step-you">
+							<div class="sh">
+								<span class="n">01</span>
+								<h2 id="step-you">You</h2>
+								<span class="sw"><i class="g" />Neon wristband</span>
+							</div>
+							<div class="fields">
+								<div class="f">
+									<label for="register-name">Full name</label>
+									<input
+										id="register-name"
+										name="name"
+										required
+										maxlength="100"
+										autocomplete="name"
+										placeholder="As it should read on your ticket"
+										value={values.name}
+										aria-invalid={invalid("name") ? "true" : undefined}
+										aria-describedby={describedBy("name")}
+									/>
+									{invalid("name") && <p class="error" id="name-error">{MESSAGES.name}</p>}
+								</div>
+								<div class="two">
+									<div class="f">
+										<label for="register-phone">Phone</label>
+										<input
+											id="register-phone"
+											name="phone"
+											type="tel"
+											required
+											autocomplete="tel"
+											placeholder="0803 000 0000"
+											value={values.phone}
+											aria-invalid={invalid("phone") ? "true" : undefined}
+											aria-describedby={describedBy("phone")}
+										/>
+										{invalid("phone") && <p class="error" id="phone-error">{MESSAGES.phone}</p>}
+									</div>
+									<div class="f">
+										<label for="register-email">Email</label>
+										<input
+											id="register-email"
+											name="email"
+											type="email"
+											required
+											maxlength="254"
+											autocomplete="email"
+											placeholder="you@example.com"
+											value={values.email}
+											aria-invalid={invalid("email") ? "true" : undefined}
+											aria-describedby={describedBy("email", "email-hint")}
+										/>
+										<p class="hint" id="email-hint">
+											Your ticket and the Paystack receipt go here. Your Plus-One's ticket goes to their own email, if you
+											give one.
+										</p>
+										{invalid("email") && <p class="error" id="email-error">{MESSAGES.email}</p>}
+									</div>
+								</div>
+							</div>
+						</section>
+
+						<section class="step" aria-labelledby="step-plus-one">
+							<div class="sh">
+								<span class="n">02</span>
+								<h2 id="step-plus-one">Your<br />Plus-One</h2>
+								<span class="sw"><i class="p" />Blue wristband</span>
+							</div>
+							{plusOneFits || values.plusOne ? (
+								<div class="plus">
+									<label class="sr">
+										<span>
+											<b>I'm bringing someone</b>
+											<small>Included in your {price}. Their name can change until {changeDay}.</small>
+										</span>
+										<input type="checkbox" name="plusOne" value="yes" checked={values.plusOne} data-plus-one-toggle />
+										<span class="track" aria-hidden="true" />
+									</label>
+									<div class="reveal">
+										<div class="f">
+											<label for="register-plusOneName">Their full name</label>
+											<input
+												id="register-plusOneName"
+												name="plusOneName"
+												maxlength="100"
+												autocomplete="off"
+												placeholder="As it should read on their ticket"
+												value={values.plusOneName}
+												aria-invalid={invalid("plusOneName") ? "true" : undefined}
+												aria-describedby={describedBy("plusOneName")}
+											/>
+											{invalid("plusOneName") && <p class="error" id="plusOneName-error">{MESSAGES.plusOneName}</p>}
+										</div>
+										<div class="two">
+											<div class="f">
+												<label for="register-plusOnePhone">Their phone</label>
+												<input
+													id="register-plusOnePhone"
+													name="plusOnePhone"
+													type="tel"
+													autocomplete="off"
+													placeholder="0803 000 0000"
+													value={values.plusOnePhone}
+													aria-invalid={invalid("plusOnePhone") ? "true" : undefined}
+													aria-describedby={describedBy("plusOnePhone")}
+												/>
+												{invalid("plusOnePhone") && <p class="error" id="plusOnePhone-error">{MESSAGES.plusOnePhone}</p>}
+											</div>
+											<div class="f">
+												<label for="register-plusOneEmail">Their email <span>(optional)</span></label>
+												<input
+													id="register-plusOneEmail"
+													name="plusOneEmail"
+													type="email"
+													maxlength="254"
+													autocomplete="off"
+													placeholder="For their own copy"
+													value={values.plusOneEmail}
+													aria-invalid={invalid("plusOneEmail") ? "true" : undefined}
+													aria-describedby={describedBy("plusOneEmail")}
+												/>
+												{invalid("plusOneEmail") && <p class="error" id="plusOneEmail-error">{MESSAGES.plusOneEmail}</p>}
+											</div>
+										</div>
+									</div>
+								</div>
+							) : (
+								<p class="hint">Only one place is left, so you cannot bring a Plus-One.</p>
+							)}
+						</section>
+
+						{rooms.state !== "not-offered" && (
+							<section class="step" aria-labelledby="step-room">
+								<div class="sh">
+									<span class="n">03</span>
+									<h2 id="step-room">A Deluxe Suite</h2>
+									<span class="sw">Extra cost</span>
+								</div>
+								{rooms.state === "open" ? (
+									<div>
+										<label class="sr">
+											<span>
+												<b>Stay at {VENUE.shortName}</b>
+												<small>
+													One Deluxe Suite for the night of Saturday 5 December. It sleeps two. {roomPrice} on top of your ticket.
+													{rooms.cutoffAt !== null && ` Book it by ${lastDayBefore(rooms.cutoffAt)}.`}
+												</small>
+											</span>
+											<input id="register-room" type="checkbox" name="room" value="yes" checked={values.room} />
+											<span class="track" aria-hidden="true" />
+										</label>
+									</div>
+								) : rooms.state === "sold-out" ? (
+									<p class="hint" data-rooms="sold-out">
+										<b>Deluxe Suites sold out.</b> Every suite is booked or being paid for. A suite comes back when a payment is
+										not made within 30 minutes.
+									</p>
+								) : (
+									<p class="hint" data-rooms="closed">
+										The last day to book a Deluxe Suite was {lastDayBefore(rooms.cutoffAt)}.
+									</p>
+								)}
+							</section>
+						)}
+
+						<div class="consent">
+							<label class="cb">
+								<input type="checkbox" name="mailingList" value="yes" checked={values.mailingList} />
+								<span>Tell me about the next Fit Africa Fest.</span>
+							</label>
+							<label class="cb" id="register-terms">
+								<input
+									type="checkbox"
+									name="terms"
+									value="yes"
+									required
+									checked={values.terms}
+									aria-invalid={invalid("terms") ? "true" : undefined}
+									aria-describedby={describedBy("terms")}
+								/>
+								<span>
+									I agree to the <a href={TERMS_PATH}>Terms and Privacy</a>. Names can change
+									until {changeDay}.
+								</span>
+							</label>
+							{invalid("terms") && <p class="error" id="terms-error">{MESSAGES.terms}</p>}
+						</div>
+
+						<div class="code" data-code={applied ? "applied" : codeProblem ? "refused" : undefined}>
+							{applied ? (
+								<>
+									<input type="hidden" name="code" value={applied.code} />
+									<p class="code-on" role="status">
+										<b>Code {applied.code}:</b> {applied.percent}% off your ticket, from {applied.name}.
+									</p>
+									<button type="submit" name="intent" value="remove" class="code-btn">Remove code</button>
+								</>
+							) : (
+								<div class="f">
+									<label for="register-code">Have a code? <span>(optional)</span></label>
+									<div class="code-row">
+										<input
+											id="register-code"
+											name="code"
+											maxlength={PROMOTER_LIMITS.typed}
+											autocomplete="off"
+											autocapitalize="characters"
+											spellcheck="false"
+											placeholder="From your club or group"
+											value={codeTyped}
+											aria-invalid={codeProblem ? "true" : undefined}
+											aria-describedby={codeProblem ? "code-error" : undefined}
+										/>
+										<button type="submit" name="intent" value="apply" class="code-btn">Apply</button>
+									</div>
+									{codeProblem && (
+										<p class="error" id="code-error">
+											{codeProblem} <button type="submit" name="intent" value="remove" class="code-link">Remove code</button>
+										</p>
+									)}
+								</div>
+							)}
+						</div>
+
+						{/* The stub is hidden on phones, so its breakdown sits above Pay here: the fee shows before anyone pays. */}
+						<div class="sum">
+							<div class="row">
+								<span>Your ticket</span>
+								<b>{applied ? <><s><span class="vh">was </span>{price}</s> {ticketPrice}</> : price}</b>
+							</div>
+							<div class="row">
+								<span>Plus-One</span>
+								<b data-plus-one-summary>{values.plusOne ? "Included" : "Not added"}</b>
+							</div>
+							{rooms.state === "open" && (
+								<div class="row">
+									<span>Deluxe Suite</span>
+									<b>
+										<span class="no-room">Not added</span>
+										<span class="if-room">{roomPrice}</span>
+									</b>
+								</div>
+							)}
+							<div class="row">
+								<span>Service fee</span>
+								<b>
+									<span class="no-room">{fee}</span>
+									<span class="if-room">{feeWithRoom}</span>
+								</b>
+							</div>
+							<div class="row to-pay">
+								<span>To pay</span>
+								<b>
+									<span class="no-room">{total}</span>
+									<span class="if-room">{totalWithRoom}</span>
+								</b>
+							</div>
+							<p class="fine">Card, bank transfer, USSD or OPay, through Paystack.</p>
+						</div>
+						<div class="cf-turnstile" data-sitekey={siteKey} data-action="register" data-theme="light" data-size="flexible" />
+						<button type="submit" class="pay inline">
+							Pay <span class="no-room">{total}</span><span class="if-room">{totalWithRoom}</span>
+						</button>
+						<p class="held">
+							<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+								<circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5" />
+								<path d="M8 4.5V8l2.5 1.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+							</svg>
+							{/* One flex item, so the gap between the clock and the text does not split the sentence. */}
+							<span>We keep your <span data-held-places>{values.plusOne ? "places" : "place"}</span> for 30 minutes while you pay.</span>
+						</p>
+					</form>
+				)
+			}
+			</section>
+				)
+			}
+		</div>
+
+		{
+			availability.open && !showSweat && (
+				<aside class="stub" aria-label="Your ticket">
+					<div class="tk">
+						<div class="hd">
+							<span class="w">
+								Fit Africa
+								<br />
+								Fest
+							</span>
+							<span class="c">FAF-03</span>
+						</div>
+						<div class="when">
+							<b>Saturday 5 December 2026</b>
+							<br />
+							{VENUE.name}
+							<br />
+							{VENUE.area}
+						</div>
+						<div class="perf" aria-hidden="true">
+							<i />
+							<i />
+						</div>
+						<div class="items">
+							<div class="row">
+								<span>Your ticket</span>
+								<b>{applied ? <><s><span class="vh">was </span>{price}</s> {ticketPrice}</> : price}</b>
+							</div>
+							<div class="row">
+								<span>Plus-One</span>
+								<b data-plus-one-summary>{values.plusOne ? "Included" : "Not added"}</b>
+							</div>
+							{rooms.state === "open" && (
+								<div class="row">
+									<span>Deluxe Suite</span>
+									<b>
+										<span class="no-room">Not added</span>
+										<span class="if-room">{roomPrice}</span>
+									</b>
+								</div>
+							)}
+							<div class="row">
+								<span>Service fee</span>
+								<b>
+									<span class="no-room">{fee}</span>
+									<span class="if-room">{feeWithRoom}</span>
+								</b>
+							</div>
+						</div>
+						<div class="tot">
+							<span>To pay</span>
+							<b data-total>
+								<span class="no-room">{total}</span>
+								<span class="if-room">{totalWithRoom}</span>
+							</b>
+						</div>
+						{/* The Pay button on desktop; on phones the stub is hidden and the form's own button takes over. */}
+						<button type="submit" form="register" class="pay">
+							Pay <span class="no-room">{total}</span><span class="if-room">{totalWithRoom}</span>
+						</button>
+						<p class="fine">Card, bank transfer, USSD or OPay, through Paystack.</p>
+					</div>
+				</aside>
+			)
+		}
+	</main>
+
+	{
+		availability.open && !showSweat && (
+			<div class="bar glass" aria-hidden="true">
+				<div class="p">
+					<span class="no-room">{total}</span>
+					<span class="if-room">{totalWithRoom}</span>
+					<small>
+						Includes <span class="no-room">{fee}</span><span class="if-room">{feeWithRoom}</span> fee
+					</small>
+				</div>
+				<button type="submit" form="register" tabindex="-1">
+					Pay <span class="no-room">{total}</span><span class="if-room">{totalWithRoom}</span>
+				</button>
+			</div>
+		)
+	}
+	{(showSweat ? sweatOpen : availability.open) && <TurnstileOnDemand />}
+	{(hasErrors || (showSweat && (sweatProblems.length > 0 || sweatRefusal !== null))) && <FocusErrorSummary />}
+</Base>
+
+<script>
+	// The order summary follows the Plus-One switch. The form itself works without this.
+	const toggle = document.querySelector<HTMLInputElement>("[data-plus-one-toggle]");
+	const update = () => {
+		const on = toggle?.checked ?? false;
+		for (const el of document.querySelectorAll("[data-plus-one-summary]")) el.replaceChildren(on ? "Included" : "Not added");
+		document.querySelector("[data-held-places]")?.replaceChildren(on ? "places" : "place");
+	};
+	toggle?.addEventListener("change", update);
+</script>
+
+<style>
+	:global(body) {
+		--focus-ring: var(--color-ink);
+		background: var(--color-paper);
+		color: var(--color-ink);
+	}
+
+	/* Ink surfaces on this paper page keep the neon ring (the Sweat + Rave card is itself the link, so its ring sits on paper). */
+	.top,
+	.bar {
+		--focus-ring: var(--color-neon);
+	}
+
+	.top {
+		background: var(--color-ink);
+		color: var(--color-card);
+	}
+
+	.top .in {
+		max-width: 1200px;
+		margin: 0 auto;
+		padding: 0 var(--pad-phone);
+		height: 60px;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+	}
+
+	.wordmark {
+		font-family: var(--font-display);
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		font-size: 20px;
+		letter-spacing: 0.02em;
+		text-transform: uppercase;
+		color: var(--color-card);
+		text-decoration: none;
+	}
+
+	.wordmark :global(.wm-icon) {
+		height: 26px;
+	}
+
+	.meta {
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+		color: var(--color-muted-on-ink);
+		display: flex;
+		gap: var(--space-4);
+	}
+
+	.meta b {
+		color: var(--color-neon);
+		font-weight: var(--weight-semibold);
+	}
+
+	.stripe {
+		height: 6px;
+		background: var(--color-neon);
+	}
+
+	.page {
+		max-width: 1200px;
+		margin: 0 auto;
+		padding: var(--space-7) var(--pad-phone) 140px;
+		/* Paper ground: native controls draw light although the site declares a dark scheme. */
+		color-scheme: light;
+	}
+
+	.page.closed {
+		padding-bottom: var(--space-9);
+	}
+
+	/* The same room under the form as the paid one keeps for its pay bar: on a phone, a
+	   button that sits at the very end of the page is hard to reach above the browser's own bar. */
+	.page.sweat {
+		padding-bottom: 140px;
+	}
+
+	h1 {
+		font-family: var(--font-display);
+		font-weight: var(--weight-regular);
+		text-transform: uppercase;
+		font-size: clamp(48px, 7.2vw, 92px);
+		line-height: 0.88;
+	}
+
+	.lede {
+		margin-top: var(--space-4);
+		font-size: var(--text-lead);
+		color: var(--color-muted-on-paper);
+		max-width: 38ch;
+		text-wrap: pretty;
+	}
+
+	/* The two ways in: The Sweat, free, and Sweat + Rave. Links, so they work without script. */
+	.choice {
+		margin-top: var(--space-7);
+		display: grid;
+		gap: var(--space-4);
+	}
+
+	.opt {
+		display: grid;
+		gap: var(--space-3);
+		padding: var(--space-5);
+		background: var(--color-card);
+		color: var(--color-ink);
+		text-decoration: none;
+		border: 2px solid var(--color-line-on-paper);
+		transition: border-color var(--duration-field) var(--ease-standard), transform var(--duration-press);
+	}
+
+	.opt:hover {
+		border-color: var(--color-ink);
+	}
+
+	.opt:active {
+		transform: translateY(1px);
+	}
+
+	.opt[aria-current="page"] {
+		border-color: var(--color-ink);
+		box-shadow: inset 0 0 0 1px var(--color-ink);
+	}
+
+	.opt[data-choice="rave"] {
+		background: var(--color-ink);
+		color: var(--color-card);
+		border-color: var(--color-ink);
+	}
+
+	/* The third way in takes the whole row under the other two. */
+	.opt[data-choice="squad"] {
+		grid-column: 1 / -1;
+	}
+
+	.opt[data-choice="rave"][aria-current="page"] {
+		box-shadow: inset 0 0 0 3px var(--color-neon);
+	}
+
+	.opt-top {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: var(--space-1) var(--space-3);
+	}
+
+	.opt-name {
+		white-space: nowrap;
+		font-family: var(--font-display);
+		font-size: 34px;
+		line-height: 0.95;
+		text-transform: uppercase;
+	}
+
+	.opt-price {
+		font-weight: var(--weight-heavy);
+		font-size: 17px;
+		white-space: nowrap;
+	}
+
+	.opt-line {
+		font-size: 16px;
+		line-height: var(--leading-body);
+		color: var(--color-muted-on-paper);
+		max-width: 42ch;
+	}
+
+	.opt[data-choice="rave"] .opt-line {
+		color: var(--color-muted-on-ink);
+	}
+
+	/* The card's action: the dark button on the white card, the neon one on the ink card (DESIGN.md: Buttons). */
+	.opt-go {
+		justify-self: start;
+		display: inline-flex;
+		align-items: center;
+		min-height: 48px;
+		padding: 0 var(--space-5);
+		background: var(--color-ink);
+		color: var(--color-neon);
+		font-weight: var(--weight-heavy);
+		font-size: 16px;
+	}
+
+	.opt[data-choice="rave"] .opt-go {
+		background: var(--color-neon);
+		color: var(--color-ink);
+	}
+
+	/* The way in already open below: a boxed tag, not a button, since there is nothing left to press. */
+	.opt-chosen {
+		justify-self: start;
+		padding: 6px 10px;
+		box-shadow: inset 0 0 0 1.5px currentColor;
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+	}
+
+	.opt[data-choice="rave"] .opt-chosen {
+		color: var(--color-neon);
+	}
+
+	/* Closed or not open yet: said plainly, never dressed as a button. */
+	.opt-note {
+		font-weight: var(--weight-semibold);
+		font-size: 16px;
+	}
+
+	/* The chosen way in, under the choice. */
+	.part {
+		margin-top: var(--space-8);
+		padding-top: var(--space-5);
+		border-top: 2px solid var(--color-ink);
+		scroll-margin-top: var(--space-5);
+	}
+
+	.part > h2 {
+		font-family: var(--font-display);
+		font-weight: var(--weight-regular);
+		text-transform: uppercase;
+		font-size: clamp(36px, 5vw, 56px);
+		line-height: 0.92;
+	}
+
+	.part > .notice,
+	.part > .banner {
+		margin-top: var(--space-6);
+	}
+
+	.banner p + p {
+		margin-top: var(--space-2);
+	}
+
+	.notice {
+		margin-top: var(--space-8);
+		padding-top: var(--space-5);
+		border-top: 2px solid var(--color-ink);
+		max-width: 60ch;
+	}
+
+	.notice h2,
+	.sh h2 {
+		font-family: var(--font-display);
+		font-weight: var(--weight-regular);
+		text-transform: uppercase;
+		font-size: 30px;
+		line-height: 0.95;
+	}
+
+	.notice p {
+		margin-top: var(--space-3);
+		font-size: 17px;
+	}
+
+	.banner,
+	.problems {
+		margin-top: var(--space-6);
+		padding: var(--space-4);
+		border-left: 6px solid var(--color-ink);
+		background: var(--color-card);
+	}
+
+	.problems ul {
+		margin-top: var(--space-2);
+		padding-left: var(--space-5);
+	}
+
+	.step {
+		margin-top: var(--space-8);
+		padding-top: var(--space-5);
+		border-top: 1px solid var(--color-line-on-paper);
+	}
+
+	.sh {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		margin-bottom: var(--space-5);
+	}
+
+	.sh .n {
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: var(--tracking-label);
+		color: var(--color-muted-on-paper);
+	}
+
+	.sw {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		font-size: 13px;
+		font-weight: var(--weight-medium);
+		color: var(--color-muted-on-paper);
+	}
+
+	.sw i {
+		width: 26px;
+		height: 10px;
+		display: inline-block;
+	}
+
+	.sw .g {
+		background: var(--color-neon);
+		box-shadow: inset 0 0 0 1.5px var(--color-ink);
+	}
+
+	.sw .p {
+		background: var(--color-electric-blue);
+	}
+
+	.fields,
+	.two,
+	.reveal {
+		display: grid;
+		gap: var(--space-5);
+	}
+
+	.f label {
+		display: block;
+		font-size: var(--text-field-label);
+		font-weight: var(--weight-semibold);
+		margin-bottom: var(--space-2);
+	}
+
+	.f label span {
+		font-weight: var(--weight-regular);
+		color: var(--color-muted-on-paper);
+	}
+
+	.f input {
+		width: 100%;
+		height: 56px;
+		padding: 0 var(--space-4);
+		font: inherit;
+		font-size: 17px;
+		color: var(--color-ink);
+		background: var(--color-card);
+		border: 1px solid var(--color-line-on-paper);
+		border-radius: var(--radius-field);
+		transition:
+			border-color var(--duration-field),
+			box-shadow var(--duration-field);
+	}
+
+	.f input::placeholder {
+		color: var(--color-muted-on-paper);
+	}
+
+	.f input:hover {
+		border-color: rgba(11, 12, 14, 0.4);
+	}
+
+	.f input:focus {
+		outline: none;
+		border-color: var(--color-ink);
+		box-shadow: 0 0 0 4px var(--color-neon);
+	}
+
+	.f input[aria-invalid="true"] {
+		border-color: var(--color-ink);
+		border-width: 2px;
+	}
+
+	.hint {
+		margin-top: var(--space-2);
+		font-size: 13px;
+		color: var(--color-muted-on-paper);
+	}
+
+	.error {
+		margin-top: var(--space-2);
+		font-size: 14px;
+		font-weight: var(--weight-semibold);
+	}
+
+	.sr {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-5);
+		padding: var(--space-4) 0;
+		cursor: pointer;
+	}
+
+	.sr b {
+		display: block;
+		font-size: 17px;
+		font-weight: var(--weight-semibold);
+	}
+
+	.sr small {
+		display: block;
+		font-size: 14px;
+		color: var(--color-muted-on-paper);
+		margin-top: 2px;
+	}
+
+	.sr input {
+		position: absolute;
+		opacity: 0;
+		width: 1px;
+		height: 1px;
+	}
+
+	.track {
+		flex: none;
+		width: 52px;
+		height: 30px;
+		border-radius: 15px;
+		background: #d4d5d0;
+		position: relative;
+		transition: background 0.2s;
+	}
+
+	.track::after {
+		content: "";
+		position: absolute;
+		top: 3px;
+		left: 3px;
+		width: 24px;
+		height: 24px;
+		border-radius: 50%;
+		background: var(--color-card);
+		box-shadow: var(--shadow-switch-knob);
+		transition: transform 0.22s var(--ease-signature);
+	}
+
+	.sr input:checked + .track {
+		background: var(--color-ink);
+	}
+
+	.sr input:checked + .track::after {
+		transform: translateX(22px);
+		background: var(--color-neon);
+	}
+
+	.sr input:focus-visible + .track {
+		outline: 3px solid var(--color-ink);
+		outline-offset: 3px;
+	}
+
+	/* The Plus-One's fields show only while the switch is on; no script needed. */
+	.reveal {
+		margin-top: var(--space-3);
+		display: none;
+	}
+
+	.plus:has(input[name="plusOne"]:checked) .reveal {
+		display: grid;
+	}
+
+	/* Totals with and without a room: the ticked room switch picks one. */
+	.if-room {
+		display: none;
+	}
+
+	:global(body:has(#register-room:checked)) .if-room {
+		display: inline;
+	}
+
+	:global(body:has(#register-room:checked)) .no-room {
+		display: none;
+	}
+
+	.consent {
+		margin-top: var(--space-7);
+		display: grid;
+		gap: var(--space-3);
+	}
+
+	.cb {
+		display: flex;
+		gap: var(--space-3);
+		align-items: flex-start;
+		font-size: 15px;
+		cursor: pointer;
+	}
+
+	.cb input {
+		appearance: none;
+		flex: none;
+		width: 22px;
+		height: 22px;
+		margin-top: 1px;
+		border: 1.5px solid var(--color-ink);
+		border-radius: var(--radius-field);
+		background: var(--color-card);
+		display: grid;
+		place-content: center;
+		cursor: pointer;
+	}
+
+	.cb input:checked {
+		background: var(--color-ink);
+	}
+
+	.cb input:checked::after {
+		content: "";
+		width: 10px;
+		height: 6px;
+		border-left: 2px solid var(--color-neon);
+		border-bottom: 2px solid var(--color-neon);
+		transform: translateY(-1px) rotate(-45deg);
+	}
+
+	.cb input:focus-visible {
+		outline: 3px solid var(--color-ink);
+		outline-offset: 3px;
+	}
+
+	.cb a {
+		color: inherit;
+		text-underline-offset: 3px;
+	}
+
+	.cf-turnstile {
+		margin-top: var(--space-6);
+	}
+
+	.pay {
+		display: block;
+		height: 60px;
+		background: var(--color-ink);
+		color: var(--color-neon);
+		border: 0;
+		font: inherit;
+		font-size: 18px;
+		font-weight: var(--weight-heavy);
+		cursor: pointer;
+		transition: transform var(--duration-press);
+	}
+
+	.pay:hover {
+		transform: translateY(-1px);
+	}
+
+	.pay.inline {
+		margin-top: var(--space-5);
+		width: 100%;
+	}
+
+	/* The phone's order breakdown: the stub's rows, flat on paper. */
+	/* "Have a code?": a Promoter Code from a club or group (docs/specs/promoter-codes.md). */
+	.code {
+		margin-top: var(--space-7);
+	}
+
+	.code-row {
+		display: flex;
+		gap: var(--space-3);
+	}
+
+	.code-row input {
+		flex: 1;
+		min-width: 0;
+		text-transform: uppercase;
+	}
+
+	.code-row input::placeholder {
+		text-transform: none;
+	}
+
+	.code-btn {
+		flex: none;
+		height: 56px;
+		padding: 0 var(--space-5);
+		font: inherit;
+		font-weight: var(--weight-semibold);
+		color: var(--color-ink);
+		background: transparent;
+		border: 1.5px solid var(--color-ink);
+		border-radius: var(--radius-field);
+		cursor: pointer;
+	}
+
+	.code-on {
+		margin-bottom: var(--space-3);
+		font-size: 15px;
+	}
+
+	.code-link {
+		padding: 0;
+		font: inherit;
+		color: inherit;
+		background: none;
+		border: 0;
+		text-decoration: underline;
+		cursor: pointer;
+	}
+
+	.sum s,
+	.tk s {
+		margin-right: 6px;
+		font-weight: var(--weight-regular);
+		color: var(--color-muted-on-paper);
+	}
+
+	.vh {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+
+	.sum {
+		margin-top: var(--space-6);
+		border-top: 1.5px solid var(--color-ink);
+	}
+
+	.sum .row {
+		display: flex;
+		justify-content: space-between;
+		gap: var(--space-4);
+		padding: 10px 0;
+		border-bottom: 1px solid var(--color-line-on-paper);
+	}
+
+	.sum .row b {
+		font-weight: var(--weight-heavy);
+	}
+
+	.sum .to-pay {
+		border-bottom: 0;
+		font-size: var(--text-lead);
+	}
+
+	.sum .fine {
+		font-size: 13px;
+		line-height: 1.45;
+		color: var(--color-muted-on-paper);
+	}
+
+	/* The Sweat Pass form has no order summary beside it, so its button shows at every width. */
+	.sweat-go {
+		margin-top: var(--space-5);
+		width: 100%;
+	}
+
+	@media (min-width: 900px) {
+		.sweat-go {
+			width: auto;
+			padding: 0 var(--space-7);
+		}
+	}
+
+	.held {
+		margin-top: var(--space-4);
+		font-size: 13px;
+		color: var(--color-muted-on-paper);
+		display: flex;
+		gap: var(--space-2);
+		align-items: center;
+	}
+
+	.held svg {
+		flex: none;
+	}
+
+	.stub {
+		display: none;
+	}
+
+	.tk {
+		background: var(--color-neon);
+		color: var(--color-ink);
+	}
+
+	.tk .hd {
+		padding: var(--space-5) var(--space-5) var(--space-4);
+		display: flex;
+		justify-content: space-between;
+		align-items: flex-start;
+	}
+
+	.tk .hd .w {
+		font-family: var(--font-display);
+		font-size: 26px;
+		line-height: 0.9;
+		text-transform: uppercase;
+	}
+
+	.tk .hd .c {
+		font-family: var(--font-display);
+		font-size: 16px;
+		writing-mode: vertical-rl;
+		line-height: 1;
+	}
+
+	.tk .when {
+		padding: 0 var(--space-5) var(--space-5);
+		font-size: 14px;
+		line-height: 1.45;
+	}
+
+	.tk .when b {
+		font-weight: var(--weight-heavy);
+	}
+
+	.perf {
+		height: 20px;
+		position: relative;
+	}
+
+	.perf::before {
+		content: "";
+		position: absolute;
+		left: 18px;
+		right: 18px;
+		top: 9px;
+		border-top: 2px dashed rgba(11, 12, 14, 0.35);
+	}
+
+	.perf i {
+		position: absolute;
+		top: 0;
+		width: 20px;
+		height: 20px;
+		border-radius: 50%;
+		background: var(--color-paper);
+	}
+
+	.perf i:first-child {
+		left: -10px;
+	}
+
+	.perf i:last-child {
+		right: -10px;
+	}
+
+	.tk .items {
+		padding: var(--space-4) var(--space-5) 0;
+	}
+
+	.tk .row {
+		display: flex;
+		justify-content: space-between;
+		padding: 10px 0;
+		border-bottom: 1px solid rgba(11, 12, 14, 0.16);
+		font-size: 15px;
+	}
+
+	.tk .row b {
+		font-weight: var(--weight-heavy);
+	}
+
+	.tk .tot {
+		display: flex;
+		justify-content: space-between;
+		align-items: baseline;
+		padding: var(--space-4) var(--space-5) var(--space-2);
+	}
+
+	.tk .tot span {
+		font-weight: var(--weight-semibold);
+		font-size: 14px;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+	}
+
+	.tk .tot b {
+		font-family: var(--font-display);
+		font-weight: var(--weight-regular);
+		font-size: 54px;
+		line-height: 1;
+	}
+
+	.tk .pay {
+		width: calc(100% - 48px);
+		margin: var(--space-2) var(--space-5) 0;
+	}
+
+	.tk .fine {
+		padding: var(--space-3) var(--space-5) var(--space-5);
+		font-size: 13px;
+		line-height: 1.45;
+	}
+
+	.bar {
+		position: fixed;
+		left: 10px;
+		right: 10px;
+		bottom: calc(10px + env(safe-area-inset-bottom));
+		border-radius: 18px;
+		background: var(--color-glass-tint-on-light);
+		-webkit-backdrop-filter: blur(22px) saturate(170%);
+		backdrop-filter: blur(22px) saturate(170%);
+		box-shadow: var(--shadow-liquid-glass);
+		border: 1px solid rgba(255, 255, 255, 0.14);
+		color: var(--color-card);
+		padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-4);
+		z-index: 5;
+	}
+
+	.bar .p {
+		font-family: var(--font-display);
+		font-size: 28px;
+		line-height: 1;
+	}
+
+	.bar .p small {
+		display: block;
+		font-family: var(--font-body);
+		font-size: 12px;
+		font-weight: var(--weight-medium);
+		color: var(--color-muted-on-ink);
+		margin-top: 3px;
+	}
+
+	.bar button {
+		height: 52px;
+		border-radius: 12px;
+		padding: 0 var(--space-5);
+		background: var(--color-neon);
+		color: var(--color-ink);
+		border: 0;
+		font: inherit;
+		font-size: 17px;
+		font-weight: var(--weight-heavy);
+	}
+
+	@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+		.glass {
+			background: var(--color-glass-fallback);
+		}
+	}
+
+	@media (prefers-reduced-transparency: reduce) {
+		.glass {
+			background: var(--color-glass-fallback-reduced);
+			backdrop-filter: none;
+			-webkit-backdrop-filter: none;
+		}
+	}
+
+	/* Keep what the keyboard focuses clear of the phone Pay bar (WCAG 2.4.11). */
+	@media (max-width: 899px) {
+		:global(html) {
+			scroll-padding-bottom: 104px;
+		}
+	}
+
+	@media (max-width: 480px) {
+		.hide-s {
+			display: none;
+		}
+
+		.meta {
+			gap: var(--space-3);
+		}
+	}
+
+	@media (min-width: 620px) {
+		.choice {
+			grid-template-columns: 1fr 1fr;
+		}
+
+		.two {
+			grid-template-columns: 1fr 1fr;
+		}
+	}
+
+	@media (min-width: 720px) {
+		.step {
+			display: grid;
+			grid-template-columns: 168px minmax(0, 1fr);
+			gap: var(--space-6);
+		}
+	}
+
+	@media (min-width: 900px) {
+		.page {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr) 380px;
+			gap: var(--space-9);
+			padding: var(--space-8) var(--pad-desktop) var(--space-9);
+		}
+
+		.page.closed {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
+		.stub {
+			display: block;
+			position: sticky;
+			top: var(--space-6);
+			align-self: start;
+			margin-top: 8px;
+		}
+
+		/* The stub carries the breakdown and the Pay button on desktop. */
+		.sum,
+		.pay.inline,
+		.bar {
+			display: none;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.track,
+		.track::after,
+		.pay,
+		.f input {
+			transition: none;
+		}
+	}
+
+	/* The lockup stays on one line and steps down a size on the narrowest
+	   phones; the edition and date may wrap when text is enlarged. */
+	.wordmark,
+	.meta b {
+		white-space: nowrap;
+	}
+
+	.meta {
+		min-width: 0;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		text-align: right;
+	}
+
+	@media (max-width: 380px) {
+		.wordmark {
+			font-size: 17px;
+		}
+
+		.wordmark :global(.wm-icon) {
+			height: 22px;
+		}
+
+		.meta {
+			gap: var(--space-2);
+		}
+	}
+
+	@media (max-width: 340px) {
+		.wordmark {
+			font-size: 16px;
+		}
+
+		.wordmark :global(.wm-icon) {
+			height: 21px;
+		}
+
+		/* The page below carries the date, so the narrowest header drops it. */
+		.meta-date {
+			display: none;
+		}
+	}
+</style>

@@ -1,0 +1,20 @@
+---
+// When a form comes back with mistakes, moves focus to its summary (marked
+// data-error-summary, with tabindex="-1") so a screen reader reads it out and
+// a keyboard starts from the list of fixes. The page title says "Error:" too.
+---
+
+<script>
+	const summary = document.querySelector<HTMLElement>("[data-error-summary]");
+	if (summary) {
+		summary.focus();
+		// A #fragment in the URL (Partners posts to /partners#enquiry) moves focus
+		// to the page itself once it has loaded, so take it back unless the
+		// visitor has already moved on to something else.
+		addEventListener(
+			"load",
+			() => setTimeout(() => document.activeElement === document.body && summary.focus()),
+			{ once: true },
+		);
+	}
+</script>

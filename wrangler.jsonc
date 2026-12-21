@@ -1,0 +1,104 @@
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	// Top level is production: the `fit-africa-fest` Worker on fitafricafest.com.
+	// `env.staging` is the `fit-africa-fest-staging` Worker on workers.dev.
+	// The Astro adapter picks the environment at build time from CLOUDFLARE_ENV
+	// (unset for production, `staging` for staging); see docs/deploy.md.
+	"name": "fit-africa-fest",
+	"main": "./src/worker.ts",
+	"compatibility_date": "2026-10-12",
+	"compatibility_flags": ["global_fetch_strictly_public"],
+	"assets": {
+		"directory": "./dist",
+		"binding": "ASSETS"
+	},
+	"observability": {
+		"enabled": true
+	},
+	"workers_dev": false,
+	"preview_urls": false,
+	"routes": [
+		{
+			"pattern": "fitafricafest.com",
+			"custom_domain": true
+		}
+	],
+	// Cron Triggers cap at 5 per account and `triggers` is inherited by
+	// environments, so each environment lists its own, explicitly.
+	// Every minute: drain the email outbox, delete expired sign-ins
+	// (src/server/cron.ts). The string must match EVERY_MINUTE there.
+	"triggers": {
+		"crons": ["* * * * *"]
+	},
+	"vars": {
+		"ENVIRONMENT": "production",
+		// Origin for links in emails (sign-in links, Tickets).
+		"SITE_URL": "https://fitafricafest.com",
+		// Turnstile widget site key (public; the secret is TURNSTILE_SECRET_KEY).
+		// Empty until the production widget exists: the Partners form then
+		// refuses every enquiry. See docs/deploy.md, Turnstile.
+		"TURNSTILE_SITE_KEY": "0x4AAAAAAFb0KEzYJ1ud8rT6"
+	},
+	// Partner enquiries go out through Cloudflare Email Routing. No address
+	// allowlist here: Admins keep the addresses in /admin/partners, and
+	// Cloudflare sends only to destinations verified in Email Routing.
+	"send_email": [
+		{
+			"name": "SEND_EMAIL"
+		}
+	],
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "fit-africa-fest",
+			"database_id": "6683d535-7e6a-4705-84e9-82862dbd3318",
+			"migrations_dir": "migrations"
+		}
+	],
+	"kv_namespaces": [
+		{
+			"binding": "MEDIA",
+			"id": "8d9c991671a74e1ab92639e56dd2eb16"
+		}
+	],
+	"env": {
+		"staging": {
+			"workers_dev": true,
+			"preview_urls": true,
+			"routes": [],
+			// The minute job here too (2 of the account's 5 crons), so WhatsApp
+			// can be tried on staging with Meta's test number. Its SITE_URL is
+			// empty, so Ticket emails still wait here; WhatsApp needs no origin.
+			"triggers": {
+				"crons": ["* * * * *"]
+			},
+			"vars": {
+				"ENVIRONMENT": "staging",
+				// Empty: links use the request origin (workers.dev or the branch preview).
+				"SITE_URL": "",
+				// Cloudflare's always-pass test site key, paired with the always-pass
+				// test secret on staging, so previews can send the Partners form.
+				"TURNSTILE_SITE_KEY": "1x00000000000000000000AA"
+			},
+			"send_email": [
+				{
+					"name": "SEND_EMAIL"
+				}
+			],
+			"d1_databases": [
+				{
+					"binding": "DB",
+					"database_name": "fit-africa-fest-staging",
+					"database_id": "d34d57d4-76a1-48d9-a2d2-607e1f7d0150",
+					"migrations_dir": "migrations"
+				}
+			],
+			"kv_namespaces": [
+				{
+					"binding": "MEDIA",
+					"id": "9b9297cd699e44b8892f6cf5db55ca5f"
+				}
+			]
+		}
+	}
+}

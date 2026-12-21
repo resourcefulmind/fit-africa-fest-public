@@ -1,0 +1,321 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../layouts/Staff.astro";
+import { sheetPhone } from "../../lib/admin/guest-list";
+import { linkOrigin } from "../../lib/auth/link-origin";
+import { lagosDateTimeValue, parseLagosDateTime, spokenDayTime } from "../../lib/lagos-time";
+import { naira } from "../../lib/money";
+import {
+	promoterCodeFrom,
+	createPromoter,
+	PROMOTER_LIMITS,
+	renewPromoterLink,
+	updatePromoter,
+	type PromoterField,
+	type PromoterInput,
+} from "../../lib/promoters/promoters";
+import { listPromoters, promoterStatus } from "../../lib/promoters/report";
+import "../../styles/admin-content.css";
+
+export const prerender = false;
+
+/** The Code field's hint before a name is typed. */
+const EXAMPLE_CODE = "EKORUN";
+
+const me = Astro.locals.staff;
+if (!me) return Astro.redirect("/signin", 303);
+
+/** Codes stop at 23:59 Lagos time on Friday 4 December unless the Admin picks another time. */
+const DEFAULT_END = Date.parse("2026-12-04T23:59:00+01:00");
+
+const FIELD_MESSAGES: Record<PromoterField, string> = {
+	name: `Enter the Promoter's name, up to ${PROMOTER_LIMITS.name} characters.`,
+	code: "Give the code at least 2 letters or digits.",
+	percent: `Enter a whole percentage from 1 to ${PROMOTER_LIMITS.maxPercent}.`,
+	maxRegistrations: "Enter how many tickets the code covers, a whole number of 1 or more.",
+	endsAt: "Enter the date and time the code stops working.",
+	contactName: `Keep the contact's name to ${PROMOTER_LIMITS.contactName} characters.`,
+	contactPhone: "Check the contact's phone number: a Nigerian mobile such as 0803 123 4567, or + and the country code.",
+	notes: `Keep the notes to ${PROMOTER_LIMITS.notes} characters.`,
+};
+
+const DONE: Record<string, string> = {
+	created: "Promoter added. Copy the Guest link below and send it to them.",
+	changed: "Saved.",
+	renewed: "New private link made. The old one no longer works.",
+};
+
+const text = (form: FormData, name: string) => {
+	const value = form.get(name);
+	return typeof value === "string" ? value : "";
+};
+const whole = (value: string) => (/^\s*\d+\s*$/.test(value) ? Number(value) : Number.NaN);
+const readInput = (form: FormData): PromoterInput => ({
+	name: text(form, "name"),
+	code: text(form, "code"),
+	percent: whole(text(form, "percent")),
+	maxRegistrations: whole(text(form, "maxRegistrations")),
+	endsAt: parseLagosDateTime(text(form, "endsAt")) ?? Number.NaN,
+	contactName: text(form, "contactName"),
+	contactPhone: text(form, "contactPhone"),
+	notes: text(form, "notes"),
+});
+
+let done: string | null = DONE[Astro.url.searchParams.get("m") ?? ""] ?? null;
+let problem: string | null = null;
+let problemFor: number | "new" | null = null;
+let kept = { name: "", code: "", percent: "10", maxRegistrations: "20", endsAt: lagosDateTimeValue(DEFAULT_END), contactName: "", contactPhone: "", notes: "" };
+
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	const action = text(form, "action");
+	const id = Number(text(form, "id"));
+	const now = Date.now();
+
+	if (action === "create") {
+		const result = await createPromoter(env.DB, readInput(form), me.id, now);
+		if (result.ok) return Astro.redirect(`/admin/promoters?m=created#promoter-${result.id}`, 303);
+		problemFor = "new";
+		problem =
+			result.reason === "invalid"
+				? result.fields.map((f) => FIELD_MESSAGES[f]).join(" ")
+				: "That code and every numbered version of it are taken. Type a different code.";
+		kept = {
+			name: text(form, "name"),
+			code: text(form, "code"),
+			percent: text(form, "percent"),
+			maxRegistrations: text(form, "maxRegistrations"),
+			endsAt: text(form, "endsAt"),
+			contactName: text(form, "contactName"),
+			contactPhone: text(form, "contactPhone"),
+			notes: text(form, "notes"),
+		};
+	} else if (action === "update" && Number.isInteger(id)) {
+		const { code: _code, ...input } = readInput(form);
+		const result = await updatePromoter(env.DB, id, { ...input, active: form.get("active") === "yes" }, me.id, now);
+		if (result.ok) return Astro.redirect(`/admin/promoters?m=changed#promoter-${id}`, 303);
+		problemFor = id;
+		problem =
+			result.reason === "invalid"
+				? result.fields.map((f) => FIELD_MESSAGES[f]).join(" ")
+				: result.reason === "percent-fixed"
+					? "The percentage cannot change: someone has paid, or started paying, with this code, and everyone on a code pays the same."
+					: result.reason === "limit-below-sold"
+						? `The limit cannot go below the ${result.sold} tickets already paid for with this code.`
+						: "That Promoter no longer exists.";
+	} else if (action === "renew" && Number.isInteger(id)) {
+		const result = await renewPromoterLink(env.DB, id, me.id, now);
+		if (result.ok) return Astro.redirect(`/admin/promoters?m=renewed#promoter-${id}`, 303);
+		problemFor = id;
+		problem = "That Promoter no longer exists.";
+	} else {
+		problem = "That button did not work. Reload the page and try again.";
+	}
+	done = null;
+	Astro.response.status = 422;
+}
+
+const now = Date.now();
+const origin = linkOrigin(env.SITE_URL, Astro.url);
+const promoters = await listPromoters(env.DB, now);
+const people = (n: number) => `${n} ${n === 1 ? "person" : "people"}`;
+const totals = promoters.reduce(
+	(sum, p) => ({ registrations: sum.registrations + p.registrations, people: sum.people + p.people, sweatPasses: sum.sweatPasses + p.sweatPasses }),
+	{ registrations: 0, people: 0, sweatPasses: 0 },
+);
+---
+
+<Staff title="Promoters">
+	<h1>Promoters</h1>
+	<p class="muted">
+		Clubs, gyms, creators, communities and companies that sell to their own people. Each gets a code made from their name: their
+		people get its percentage off the ticket, for up to its limit of tickets, and it counts their Free Workout Passes too. Commission is
+		worked out by hand from these numbers.
+	</p>
+	{done && <p class="notice" data-kind="ok" role="status">{done}</p>}
+	{
+		problem && problemFor === null && (
+			<p class="notice" data-kind="error" role="alert">
+				{problem}
+			</p>
+		)
+	}
+
+	{
+		promoters.length > 0 && (
+			<p>
+				{totals.registrations} {totals.registrations === 1 ? "ticket" : "tickets"} ({people(totals.people)}) and {totals.sweatPasses}{" "}
+				{totals.sweatPasses === 1 ? "Free Workout Pass" : "Free Workout Passes"} through Promoters so far.{" "}
+				<a href="/admin/promoters.csv" download>
+					Download as CSV
+				</a>
+			</p>
+		)
+	}
+	{promoters.length === 0 && <p class="muted">No Promoters yet. Add the first one below.</p>}
+
+	<ol class="entries">
+		{
+			promoters.map((p) => {
+				const guestLink = `${origin}/register?for=rave&code=${p.code}`;
+				// Home, as the outreach messages link it: its sign-up form credits the Promoter and names them.
+				const freeLink = `${origin}/?code=${p.code}`;
+				const privateLink = `${origin}/promoter/${p.viewToken}`;
+				return (
+					<li id={`promoter-${p.id}`}>
+						<p class="title">
+							{p.name} <code>{p.code}</code>
+						</p>
+						<p class="meta">
+							{promoterStatus(p, now)}. {p.percent}% off, {p.registrations} of {p.maxRegistrations} tickets paid ({people(p.people)}),{" "}
+							{p.slotsLeft} left. {naira(p.ticketKobo)} taken, {naira(p.discountKobo)} given off. {p.sweatPasses}{" "}
+							{p.sweatPasses === 1 ? "Free Workout Pass" : "Free Workout Passes"}. Ends {spokenDayTime(p.endsAt)}.
+						</p>
+						{(p.contactName || p.contactPhone) && <p class="meta">Contact: {[p.contactName, p.contactPhone && sheetPhone(p.contactPhone)].filter(Boolean).join(", ")}</p>}
+						{p.notes && <p class="meta">{p.notes}</p>}
+						{problem && problemFor === p.id && (
+							<p class="notice" data-kind="error" role="alert">
+								{problem}
+							</p>
+						)}
+						<details>
+							<summary>Links to send</summary>
+							<div class="stack">
+								<label>
+									Ticket link, with the code applied
+									<input readonly value={guestLink} />
+								</label>
+								<label>
+									Home page link, for Free Workout Passes (says "Invited by {p.name}")
+									<input readonly value={freeLink} />
+								</label>
+								<label>
+									Private link: their own numbers, no names
+									<input readonly value={privateLink} />
+								</label>
+								<form method="post">
+									<input type="hidden" name="action" value="renew" />
+									<input type="hidden" name="id" value={p.id} />
+									<button type="submit" class="link">
+										Make a new private link<span class="visually-hidden"> for {p.name}</span>
+									</button>
+								</form>
+								<p class="hint">Do this if the private link was shared too widely: the old one stops working.</p>
+							</div>
+						</details>
+						<details open={problemFor === p.id}>
+							<summary>Edit</summary>
+							<form method="post" class="stack">
+								<input type="hidden" name="action" value="update" />
+								<input type="hidden" name="id" value={p.id} />
+								<label>
+									Name
+									<input name="name" required maxlength={PROMOTER_LIMITS.name} value={p.name} />
+								</label>
+								<label>
+									Percent off
+									<input
+										name="percent"
+										inputmode="numeric"
+										required
+										value={p.percent}
+										readonly={p.percentFixed}
+										aria-describedby={p.percentFixed ? `percent-fixed-${p.id}` : undefined}
+									/>
+								</label>
+								{p.percentFixed && (
+									<p class="hint" id={`percent-fixed-${p.id}`}>
+										Fixed: someone has paid, or started paying, with this code.
+									</p>
+								)}
+								<label>
+									Tickets it covers
+									<input name="maxRegistrations" inputmode="numeric" required value={p.maxRegistrations} />
+								</label>
+								<label>
+									Stops working (Lagos time)
+									<input type="datetime-local" name="endsAt" required value={lagosDateTimeValue(p.endsAt)} />
+								</label>
+								<label>
+									Contact name <span class="hint">(optional)</span>
+									<input name="contactName" maxlength={PROMOTER_LIMITS.contactName} value={p.contactName ?? ""} />
+								</label>
+								<label>
+									Contact phone <span class="hint">(optional)</span>
+									<input name="contactPhone" type="tel" value={p.contactPhone ? sheetPhone(p.contactPhone) : ""} />
+								</label>
+								<label>
+									Notes <span class="hint">(optional)</span>
+									<textarea name="notes" maxlength={PROMOTER_LIMITS.notes} rows="2">{p.notes ?? ""}</textarea>
+								</label>
+								<label class="check">
+									<input type="checkbox" name="active" value="yes" checked={p.active} />
+									The code works (untick to switch it off)
+								</label>
+								<button type="submit" class="button">Save</button>
+							</form>
+						</details>
+					</li>
+				);
+			})
+		}
+	</ol>
+
+	<h2>Add a Promoter</h2>
+	{
+		problem && problemFor === "new" && (
+			<p class="notice" data-kind="error" role="alert">
+				{problem}
+			</p>
+		)
+	}
+	<form method="post" class="stack" data-add>
+		<input type="hidden" name="action" value="create" />
+		<label>
+			Name
+			<input name="name" required maxlength={PROMOTER_LIMITS.name} value={kept.name} placeholder="Ekorun Run Club" />
+		</label>
+		<label>
+			Code <span class="hint">(optional: leave empty to make it from the name, at most {PROMOTER_LIMITS.code} letters and digits)</span>
+			<input name="code" maxlength={PROMOTER_LIMITS.typed} value={kept.code} placeholder={kept.name ? promoterCodeFrom(kept.name) : EXAMPLE_CODE} data-example={EXAMPLE_CODE} autocapitalize="characters" />
+		</label>
+		<label>
+			Percent off <span class="hint">(1 to {PROMOTER_LIMITS.maxPercent})</span>
+			<input name="percent" inputmode="numeric" required value={kept.percent} />
+		</label>
+		<label>
+			Tickets it covers
+			<input name="maxRegistrations" inputmode="numeric" required value={kept.maxRegistrations} />
+		</label>
+		<p class="hint">A ticket with a Plus-One counts once.</p>
+		<label>
+			Stops working (Lagos time)
+			<input type="datetime-local" name="endsAt" required value={kept.endsAt} />
+		</label>
+		<label>
+			Contact name <span class="hint">(optional)</span>
+			<input name="contactName" maxlength={PROMOTER_LIMITS.contactName} value={kept.contactName} />
+		</label>
+		<label>
+			Contact phone <span class="hint">(optional)</span>
+			<input name="contactPhone" type="tel" value={kept.contactPhone} placeholder="0803 000 0000" />
+		</label>
+		<label>
+			Notes <span class="hint">(optional, for Admins only)</span>
+			<textarea name="notes" maxlength={PROMOTER_LIMITS.notes} rows="2">{kept.notes}</textarea>
+		</label>
+		<button type="submit" class="button">Add Promoter</button>
+	</form>
+</Staff>
+
+<script>
+	// The empty Code field shows the code the typed name will make. Saving works the same without this.
+	import { promoterCodeFrom } from "../../lib/promoters/code";
+
+	const form = document.querySelector<HTMLFormElement>("form[data-add]");
+	const name = form?.querySelector<HTMLInputElement>('input[name="name"]');
+	const code = form?.querySelector<HTMLInputElement>('input[name="code"]');
+	name?.addEventListener("input", () => {
+		if (code) code.placeholder = promoterCodeFrom(name.value) || (code.dataset.example ?? "");
+	});
+</script>

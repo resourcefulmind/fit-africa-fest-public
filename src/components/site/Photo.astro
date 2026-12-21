@@ -1,0 +1,58 @@
+---
+// One photograph from src/lib/photos.ts as a <picture>: AVIF then WebP for
+// each crop (phone and desktop crops are picked by media query), self-hosted.
+// Lazy unless `priority`, which is for the LCP image only.
+import { PHOTO_FORMATS, cropHeight, photoFile, photoSrcset, type Photo } from "../../lib/photos";
+
+interface Props {
+	photo: Photo;
+	class?: string;
+	/** Above the fold: load at once. `"high"` also raises its fetch priority (the LCP image). */
+	priority?: "high" | "eager";
+}
+
+const { photo, class: className, priority } = Astro.props;
+const last = photo.crops.length - 1;
+const fallback = photo.crops[last];
+const [fx, fy] = fallback.focus;
+---
+
+<picture class={className}>
+	{
+		photo.crops.map((crop, i) =>
+			PHOTO_FORMATS.map((format) => (
+				<source
+					type={`image/${format}`}
+					media={crop.media}
+					srcset={photoSrcset(photo, i, format)}
+					sizes={crop.sizes}
+					width={crop.widths[0]}
+					height={cropHeight(crop, crop.widths[0])}
+				/>
+			)),
+		)
+	}
+	<img
+		src={photoFile(photo, last, fallback.widths[0], "webp")}
+		alt={photo.alt}
+		width={fallback.widths[0]}
+		height={cropHeight(fallback, fallback.widths[0])}
+		loading={priority ? "eager" : "lazy"}
+		fetchpriority={priority === "high" ? "high" : undefined}
+		decoding="async"
+		style={`object-position: ${fx * 100}% ${fy * 100}%`}
+	/>
+</picture>
+
+<style>
+	picture,
+	img {
+		display: block;
+		width: 100%;
+		height: 100%;
+	}
+
+	img {
+		object-fit: cover;
+	}
+</style>

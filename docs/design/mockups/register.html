@@ -1,0 +1,126 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Get your ticket · Fit Africa Fest</title>
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,800&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#0b0c0e;--paper:#f3f3ef;--card:#fff;--neon:#e6ff3a;--blue:#1f2cff;--hair:rgba(11,12,14,.12);--line:rgba(11,12,14,.2);--muted:#5d6066;--ph:#6b6e73;
+--s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:24px;--s6:32px;--s7:48px;--s8:64px;--s9:96px}
+*{box-sizing:border-box;margin:0}
+html{-webkit-text-size-adjust:100%}
+body{font-family:"Bricolage Grotesque",sans-serif;background:var(--paper);color:var(--ink);font-size:16px;line-height:1.5;font-optical-sizing:auto}
+::selection{background:var(--neon);color:var(--ink)}
+:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+/* header */
+.top{background:var(--ink);color:#fff}
+.top .in{max-width:1200px;margin:0 auto;padding:0 var(--s5);height:60px;display:flex;align-items:center;justify-content:space-between}
+.wm{font-family:"Anton";font-size:20px;letter-spacing:.02em;text-transform:uppercase;color:#fff;text-decoration:none}
+.meta{font-size:12px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:#b8bac0;display:flex;gap:var(--s4)}
+.meta b{color:var(--neon);font-weight:600}
+.stripe{height:6px;background:var(--neon)}
+@media(max-width:480px){.hide-s{display:none}.meta{gap:var(--s3)}}
+/* layout */
+.page{max-width:1200px;margin:0 auto;padding:var(--s7) var(--s5) 140px}
+@media(min-width:900px){.page{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:var(--s9);padding:var(--s8) var(--s5) var(--s9)}}
+h1{font-family:"Anton";font-weight:400;text-transform:uppercase;font-size:clamp(48px,7.2vw,92px);line-height:.88;letter-spacing:-.005em}
+.lede{margin-top:var(--s4);font-size:18px;color:var(--muted);max-width:38ch;text-wrap:pretty}
+/* steps */
+.step{margin-top:var(--s8);padding-top:var(--s5);border-top:1px solid var(--line)}
+@media(min-width:720px){.step{display:grid;grid-template-columns:168px minmax(0,1fr);gap:var(--s6)}}
+.sh{display:flex;flex-direction:column;gap:var(--s2);margin-bottom:var(--s5)}
+.sh .n{font-size:12px;font-weight:600;letter-spacing:.12em;color:var(--muted)}
+.sh h2{font-family:"Anton";font-weight:400;text-transform:uppercase;font-size:30px;line-height:.95}
+.sw{display:flex;align-items:center;gap:var(--s2);font-size:13px;font-weight:500;color:var(--muted)}
+.sw i{width:26px;height:10px;display:inline-block}
+.sw .g{background:var(--neon);box-shadow:inset 0 0 0 1.5px var(--ink)}
+.sw .p{background:var(--blue)}
+.fields{display:grid;gap:var(--s5)}
+.two{display:grid;gap:var(--s5)}
+@media(min-width:620px){.two{grid-template-columns:1fr 1fr}}
+.f label{display:block;font-size:13px;font-weight:600;margin-bottom:var(--s2)}
+.f label span{font-weight:400;color:var(--muted)}
+.f input{width:100%;height:56px;padding:0 var(--s4);font:400 17px "Bricolage Grotesque";color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:2px;transition:border-color .15s,box-shadow .15s}
+.f input::placeholder{color:var(--ph)}
+.f input:hover{border-color:rgba(11,12,14,.4)}
+.f input:focus{outline:none;border-color:var(--ink);box-shadow:0 0 0 4px var(--neon)}
+.hint{margin-top:var(--s2);font-size:13px;color:var(--muted)}
+/* switch rows */
+.sr{display:flex;align-items:center;justify-content:space-between;gap:var(--s5);padding:var(--s4) 0;cursor:pointer}
+.sr b{display:block;font-size:17px;font-weight:600}
+.sr small{display:block;font-size:14px;color:var(--muted);margin-top:2px}
+.sr input{position:absolute;opacity:0;width:1px;height:1px}
+.track{flex:none;width:52px;height:30px;border-radius:15px;background:#d4d5d0;position:relative;transition:background .2s}
+.track:after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:transform .22s cubic-bezier(.2,.8,.2,1)}
+.sr input:checked+.track{background:var(--ink)}
+.sr input:checked+.track:after{transform:translateX(22px);background:var(--neon)}
+.sr input:focus-visible+.track{outline:3px solid var(--ink);outline-offset:3px}
+.reveal{display:grid;gap:var(--s5);margin-top:var(--s3)}
+/* consent */
+.consent{margin-top:var(--s7);display:grid;gap:var(--s3)}
+.cb{display:flex;gap:var(--s3);align-items:flex-start;font-size:15px;cursor:pointer;color:var(--ink)}
+.cb input{appearance:none;flex:none;width:22px;height:22px;margin-top:1px;border:1.5px solid var(--ink);border-radius:2px;background:var(--card);display:grid;place-content:center;cursor:pointer}
+.cb input:checked{background:var(--ink)}
+.cb input:checked:after{content:"";width:10px;height:6px;border-left:2px solid var(--neon);border-bottom:2px solid var(--neon);transform:translateY(-1px) rotate(-45deg)}
+.cb a{color:inherit;text-underline-offset:3px}
+/* stub */
+.stub{display:none}
+@media(min-width:900px){.stub{display:block;position:sticky;top:var(--s6);align-self:start;margin-top:8px}}
+.tk{background:var(--neon);color:var(--ink);position:relative}
+.tk .hd{padding:var(--s5) var(--s5) var(--s4);display:flex;justify-content:space-between;align-items:flex-start}
+.tk .hd .w{font-family:"Anton";font-size:26px;line-height:.9;text-transform:uppercase}
+.tk .hd .c{font-family:"Anton";font-size:16px;writing-mode:vertical-rl;line-height:1}
+.tk .when{padding:0 var(--s5) var(--s5);font-size:14px;line-height:1.45}
+.tk .when b{font-weight:800}
+.perf{height:20px;position:relative}
+.perf:before{content:"";position:absolute;left:18px;right:18px;top:9px;border-top:2px dashed rgba(11,12,14,.35)}
+.perf i{position:absolute;top:0;width:20px;height:20px;border-radius:50%;background:var(--paper)}
+.perf i:first-child{left:-10px}.perf i:last-child{right:-10px}
+.tk .items{padding:var(--s4) var(--s5) 0}
+.tk .row{display:flex;justify-content:space-between;padding:10px 0;border-bottom:1px solid rgba(11,12,14,.16);font-size:15px}
+.tk .row span{color:#2b2d31}.tk .row b{font-weight:800}
+.tk .tot{display:flex;justify-content:space-between;align-items:baseline;padding:var(--s4) var(--s5) var(--s2)}
+.tk .tot span{font-weight:600;font-size:14px;letter-spacing:.06em;text-transform:uppercase}
+.tk .tot b{font-family:"Anton";font-weight:400;font-size:54px;line-height:1}
+.pay{display:block;width:calc(100% - 48px);margin:var(--s2) var(--s5) 0;height:60px;background:var(--ink);color:var(--neon);border:0;font:800 18px "Bricolage Grotesque";cursor:pointer;transition:transform .12s}
+.pay:hover{transform:translateY(-1px)}.pay:active{transform:translateY(0)}
+.tk .fine{padding:var(--s3) var(--s5) var(--s5);font-size:13px;line-height:1.45;color:#2b2d31}
+.held{margin-top:var(--s4);font-size:13px;color:var(--muted);display:flex;gap:var(--s2);align-items:center}
+.held svg{flex:none}
+/* mobile pay bar */
+.bar{position:fixed;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom));border-radius:18px;background:rgba(14,15,18,.8);-webkit-backdrop-filter:blur(22px) saturate(170%);backdrop-filter:blur(22px) saturate(170%);box-shadow:inset 0 1px 0 rgba(255,255,255,.22),inset 0 -1px 0 rgba(255,255,255,.06),0 10px 30px rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.14);color:#fff;padding:var(--s3) var(--s3) var(--s3) var(--s4);display:flex;align-items:center;justify-content:space-between;gap:var(--s4);z-index:5}
+.bar .p{font-family:"Anton";font-size:28px;line-height:1}
+.bar .p small{display:block;font:500 12px "Bricolage Grotesque";color:#b8bac0;margin-top:3px}
+.bar button{height:52px;border-radius:12px;padding:0 var(--s5);background:var(--neon);color:var(--ink);border:0;font:800 17px "Bricolage Grotesque"}
+@media(min-width:900px){.bar{display:none}}
+ @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.glass{background:rgba(18,19,22,.94)!important}}@media (prefers-reduced-transparency:reduce){.glass{background:rgba(18,19,22,.96)!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}}@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}</style></head><body>
+<div class="top"><div class="in"><a class="wm" href="#">Fit Africa Fest</a><div class="meta"><span><b>FAF-03</b></span><span>Sat 05.12.26</span><span class="hide-s">Lagos</span></div></div></div><div class="stripe"></div>
+<main class="page"><form onsubmit="return false" novalidate>
+<h1>Get your<br>ticket</h1>
+<p class="lede">One payment covers you and your Plus-One. Your tickets arrive on screen, by email and on WhatsApp.</p>
+
+<section class="step"><div class="sh"><span class="n">01</span><h2>You</h2><span class="sw"><i class="g"></i>Neon wristband</span></div>
+<div class="fields"><div class="f"><label for="n1">Full name</label><input id="n1" autocomplete="name" placeholder="As it should read on your ticket"></div>
+<div class="two"><div class="f"><label for="p1">Phone</label><input id="p1" type="tel" autocomplete="tel" placeholder="0803 000 0000"></div><div class="f"><label for="e1">Email</label><input id="e1" type="email" autocomplete="email" placeholder="you@example.com"></div></div></div></section>
+
+<section class="step"><div class="sh"><span class="n">02</span><h2>Your<br>Plus-One</h2><span class="sw"><i class="p"></i>Blue wristband</span></div>
+<div><label class="sr"><span><b>I'm bringing someone</b><small>Included in your ₦50,000. You can add them later, until 28 November.</small></span><input type="checkbox" checked><span class="track"></span></label>
+<div class="reveal"><div class="f"><label for="n2">Their full name</label><input id="n2" placeholder="As it should read on their ticket"></div>
+<div class="two"><div class="f"><label for="p2">Their phone</label><input id="p2" type="tel" placeholder="0803 000 0000"></div><div class="f"><label for="e2">Their email <span>(optional)</span></label><input id="e2" type="email" placeholder="For their own copy"></div></div></div></div></section>
+
+<section class="step"><div class="sh"><span class="n">03</span><h2>A room</h2><span class="sw">Optional</span></div>
+<div><label class="sr"><span><b>Stay at Delta Continental</b><small>Night of Saturday 5 December, for you and your Plus-One. Room price coming soon.</small></span><input type="checkbox"><span class="track"></span></label></div></section>
+
+<div class="consent"><label class="cb"><input type="checkbox"><span>Tell me about the next Fit Africa Fest.</span></label>
+<label class="cb"><input type="checkbox"><span>I agree to the <a href="#">Terms and Privacy</a>. Tickets aren't refundable; names can change until 28 November.</span></label></div>
+</form>
+
+<aside class="stub"><div class="tk">
+<div class="hd"><span class="w">Fit Africa<br>Fest</span><span class="c">FAF-03</span></div>
+<div class="when"><b>Saturday 5 December 2026</b><br>Delta Continental Hotel &amp; Suites<br>Ajao Estate, Lagos</div>
+<div class="perf"><i></i><i></i></div>
+<div class="items"><div class="row"><span>Your ticket</span><b>₦50,000</b></div><div class="row"><span>Plus-One</span><b>Included</b></div><div class="row"><span>Room</span><b>Not added</b></div></div>
+<div class="tot"><span>To pay</span><b>₦50,000</b></div>
+<button class="pay">Pay ₦50,000</button>
+<p class="fine">Card, bank transfer or USSD through Paystack. Nothing extra is added at checkout.</p>
+</div>
+<p class="held"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.5V8l2.5 1.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Your places are held for 30 minutes while you pay.</p>
+</aside></main>
+<div class="bar glass"><div class="p">₦50,000<small>You + your Plus-One</small></div><button>Pay ₦50,000</button></div>
+</body></html>

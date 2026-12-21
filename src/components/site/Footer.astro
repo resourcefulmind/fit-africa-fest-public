@@ -1,0 +1,428 @@
+---
+import { env } from "cloudflare:workers";
+import { EVENT_DATE } from "../../lib/event";
+import { BRAND_LINE, CONTACT_EMAIL, PAGES, TERMS_PATH, VENUE } from "../../lib/site";
+import { loadSocials, socialLinks, type Platform } from "../../lib/socials";
+import Logo from "./Logo.astro";
+
+// Set in Admin settings; an account left empty there is not shown.
+const socials = socialLinks(await loadSocials(env.DB));
+
+// Each platform's own glyph, one colour, from Simple Icons (CC0).
+const GLYPHS: Record<Platform, string> = {
+	instagram:
+		"M7.0301.084c-1.2768.0602-2.1487.264-2.911.5634-.7888.3075-1.4575.72-2.1228 1.3877-.6652.6677-1.075 1.3368-1.3802 2.127-.2954.7638-.4956 1.6365-.552 2.914-.0564 1.2775-.0689 1.6882-.0626 4.947.0062 3.2586.0206 3.6671.0825 4.9473.061 1.2765.264 2.1482.5635 2.9107.308.7889.72 1.4573 1.388 2.1228.6679.6655 1.3365 1.0743 2.1285 1.38.7632.295 1.6361.4961 2.9134.552 1.2773.056 1.6884.069 4.9462.0627 3.2578-.0062 3.668-.0207 4.9478-.0814 1.28-.0607 2.147-.2652 2.9098-.5633.7889-.3086 1.4578-.72 2.1228-1.3881.665-.6682 1.0745-1.3378 1.3795-2.1284.2957-.7632.4966-1.636.552-2.9124.056-1.2809.0692-1.6898.063-4.948-.0063-3.2583-.021-3.6668-.0817-4.9465-.0607-1.2797-.264-2.1487-.5633-2.9117-.3084-.7889-.72-1.4568-1.3876-2.1228C21.2982 1.33 20.628.9208 19.8378.6165 19.074.321 18.2017.1197 16.9244.0645 15.6471.0093 15.236-.005 11.977.0014 8.718.0076 8.31.0215 7.0301.0839m.1402 21.6932c-1.17-.0509-1.8053-.2453-2.2287-.408-.5606-.216-.96-.4771-1.3819-.895-.422-.4178-.6811-.8186-.9-1.378-.1644-.4234-.3624-1.058-.4171-2.228-.0595-1.2645-.072-1.6442-.079-4.848-.007-3.2037.0053-3.583.0607-4.848.05-1.169.2456-1.805.408-2.2282.216-.5613.4762-.96.895-1.3816.4188-.4217.8184-.6814 1.3783-.9003.423-.1651 1.0575-.3614 2.227-.4171 1.2655-.06 1.6447-.072 4.848-.079 3.2033-.007 3.5835.005 4.8495.0608 1.169.0508 1.8053.2445 2.228.408.5608.216.96.4754 1.3816.895.4217.4194.6816.8176.9005 1.3787.1653.4217.3617 1.056.4169 2.2263.0602 1.2655.0739 1.645.0796 4.848.0058 3.203-.0055 3.5834-.061 4.848-.051 1.17-.245 1.8055-.408 2.2294-.216.5604-.4763.96-.8954 1.3814-.419.4215-.8181.6811-1.3783.9-.4224.1649-1.0577.3617-2.2262.4174-1.2656.0595-1.6448.072-4.8493.079-3.2045.007-3.5825-.006-4.848-.0608M16.953 5.5864A1.44 1.44 0 1 0 18.39 4.144a1.44 1.44 0 0 0-1.437 1.4424M5.8385 12.012c.0067 3.4032 2.7706 6.1557 6.173 6.1493 3.4026-.0065 6.157-2.7701 6.1506-6.1733-.0065-3.4032-2.771-6.1565-6.174-6.1498-3.403.0067-6.156 2.771-6.1496 6.1738M8 12.0077a4 4 0 1 1 4.008 3.9921A3.9996 3.9996 0 0 1 8 12.0077",
+	tiktok:
+		"M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z",
+};
+
+const year = EVENT_DATE.slice(0, 4);
+
+---
+
+<footer>
+	{/* The page's tail, torn off along a Ticket's perforation. */}
+	<div class="perf" aria-hidden="true"></div>
+
+	<div class="top">
+		<div class="brand">
+			<a class="w" href="/"><Logo kind="icon" class="w-icon" />Fit Africa Fest</a>
+			<p class="line">{BRAND_LINE}</p>
+			<p class="meta">
+				<b>FAF-03</b>
+				<time datetime={EVENT_DATE}>Sat 5 Dec {year}</time>
+				<span>{VENUE.shortName} · {VENUE.area}</span>
+			</p>
+		</div>
+
+		{
+			socials.length > 0 && (
+				<div class="follow">
+					<p class="ask">Follow us</p>
+					<p class="why">Programme news as it's confirmed, and the run-up to 5&nbsp;December.</p>
+					{/* A neon wristband stub, one account per part, torn along the Ticket perforation. */}
+					<ul class="stub" aria-label="Fit Africa Fest on social media">
+						{socials.map((s, i) => (
+							<li>
+								{i > 0 && (
+									<span class="perf-cut" aria-hidden="true">
+										<i />
+										<i />
+									</span>
+								)}
+								<a class="acct" href={s.href} target="_blank" rel="noopener">
+									<svg class="glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+										<path d={GLYPHS[s.platform]} fill="currentColor" />
+									</svg>
+									<span class="t">
+										<span class="p">{s.name}</span>{" "}
+										<span class="handle"><span class="at">@</span>{s.handle.slice(1)}</span>
+									</span>
+									<svg class="out" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+										<path d="M7 17 17 7M8 7h9v9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" />
+									</svg>
+								</a>
+							</li>
+						))}
+					</ul>
+				</div>
+			)
+		}
+	</div>
+
+	<div class="base">
+		<nav aria-label="Footer">
+			{PAGES.map((p) => <a href={p.href}>{p.name}</a>)}
+		</nav>
+		<p class="legal">
+			<span>© {year} Fit Africa Fest</span>
+			<a href={TERMS_PATH}>Terms and Privacy</a>
+			<a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>
+		</p>
+	</div>
+</footer>
+
+<style>
+	footer {
+		margin-top: var(--space-9);
+		color: var(--color-muted-on-ink);
+		font-size: 14px;
+	}
+
+	/* The Ticket's perforation: 2px dashed at 35% of white. */
+	.perf {
+		border-top: 2px dashed var(--color-card);
+		opacity: 0.35;
+	}
+
+	.top {
+		display: grid;
+		gap: var(--space-7);
+		padding: var(--space-7) 0;
+	}
+
+	/* The lockup at the Operate headers' size: icon 26px, name 20px. */
+	.w {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		min-height: 44px;
+		font-family: var(--font-display);
+		font-size: 20px;
+		letter-spacing: 0.03em;
+		text-transform: uppercase;
+		text-decoration: none;
+		color: var(--color-card);
+	}
+
+	.w :global(.w-icon) {
+		height: 26px;
+	}
+
+	.line {
+		margin: var(--space-2) 0 0;
+		max-width: 32ch;
+		font-size: 16px;
+		line-height: var(--leading-body);
+		text-wrap: pretty;
+	}
+
+	.meta {
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: var(--tracking-label);
+		line-height: var(--leading-label);
+		text-transform: uppercase;
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-1) var(--space-4);
+		margin: var(--space-5) 0 0;
+	}
+
+	.meta span {
+		white-space: nowrap;
+	}
+
+	.meta b {
+		color: var(--color-neon);
+		font-weight: inherit;
+	}
+
+	.ask {
+		margin: 0;
+		font-family: var(--font-display);
+		font-size: 30px;
+		font-weight: 400;
+		line-height: var(--leading-title);
+		text-transform: uppercase;
+		color: var(--color-card);
+	}
+
+	.why {
+		margin: var(--space-2) 0 var(--space-5);
+		max-width: 40ch;
+		font-size: 16px;
+		line-height: var(--leading-body);
+		text-wrap: pretty;
+	}
+
+	/* Ink on neon, like the Guest's wristband; the focus ring turns ink to match. */
+	.stub {
+		--focus-ring: var(--color-ink);
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		background: var(--color-neon);
+		color: var(--color-ink);
+	}
+
+	.stub li {
+		position: relative;
+	}
+
+	/* Between two parts: the dashed perforation at 35%, with a notch cut from
+	   the ink page at either end (as on the confirmation cards). */
+	.perf-cut {
+		position: absolute;
+		z-index: 1;
+		left: 0;
+		right: 0;
+		top: -10px;
+		height: 20px;
+		pointer-events: none;
+	}
+
+	.perf-cut::before {
+		content: "";
+		position: absolute;
+		left: 18px;
+		right: 18px;
+		top: 9px;
+		border-top: 2px dashed currentColor;
+		opacity: 0.35;
+	}
+
+	.perf-cut i {
+		position: absolute;
+		top: 0;
+		width: 20px;
+		height: 20px;
+		border-radius: var(--radius-circle);
+		background: var(--color-ink);
+	}
+
+	.perf-cut i:first-child {
+		left: -10px;
+	}
+
+	.perf-cut i:last-child {
+		right: -10px;
+	}
+
+	.acct {
+		display: grid;
+		grid-template-columns: auto 1fr auto;
+		align-items: center;
+		gap: var(--space-4);
+		min-height: 84px;
+		padding: var(--space-4) var(--space-5);
+		color: inherit;
+		text-decoration: none;
+	}
+
+	/* Inside the part, so the ring stays on neon. */
+	.acct:focus-visible {
+		outline-offset: -8px;
+	}
+
+	.glyph {
+		width: 28px;
+		height: 28px;
+	}
+
+	.t {
+		display: grid;
+		gap: 2px;
+		min-width: 0;
+	}
+
+	.p {
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+	}
+
+	.handle {
+		font-size: 20px;
+		font-weight: var(--weight-heavy);
+		overflow-wrap: anywhere;
+		text-underline-offset: 0.2em;
+		text-decoration-thickness: 2px;
+	}
+
+	/* Bricolage draws a heavy @ as a dark disc; at the regular weight it reads as an @. */
+	.at {
+		font-weight: var(--weight-regular);
+	}
+
+	.out {
+		width: 20px;
+		height: 20px;
+	}
+
+	@media (hover: hover) {
+		.acct:hover .handle {
+			text-decoration-line: underline;
+		}
+
+		.acct:hover .out {
+			transform: translate(2px, -2px);
+		}
+	}
+
+	.acct:active {
+		background: color-mix(in srgb, var(--color-ink) 8%, var(--color-neon));
+	}
+
+	.acct:active .handle {
+		text-decoration-line: underline;
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		.out {
+			transition: transform var(--duration-field) var(--ease-standard);
+		}
+	}
+
+	.base {
+		display: grid;
+		gap: var(--space-3);
+		padding-top: var(--space-4);
+		border-top: 1px solid var(--color-line-on-ink);
+	}
+
+	/* Two columns of pages on a phone, so each link is a full 44px target. */
+	nav {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+	}
+
+	nav a {
+		font-size: 15px;
+		font-weight: var(--weight-semibold);
+		color: var(--color-card);
+	}
+
+	.legal {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0 var(--space-5);
+		margin: 0;
+	}
+
+	.legal span {
+		min-height: 44px;
+		display: inline-flex;
+		align-items: center;
+	}
+
+	nav a,
+	.legal a {
+		min-height: 44px;
+		display: inline-flex;
+		align-items: center;
+		text-decoration: none;
+		text-underline-offset: 0.25em;
+		text-decoration-thickness: 1.5px;
+	}
+
+	.legal a:hover {
+		color: var(--color-card);
+	}
+
+	nav a:hover,
+	.legal a:hover {
+		text-decoration-line: underline;
+	}
+
+	/* Side by side only once both accounts' handles fit on one line each;
+	   between 900px and 1100px the brand sits above the stub. */
+	@media (min-width: 1100px) {
+		.top {
+			grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+			align-items: start;
+		}
+	}
+
+	@media (min-width: 900px) {
+		.top {
+			padding: var(--space-8) 0 var(--space-7);
+		}
+
+		.stub {
+			display: grid;
+			grid-auto-flow: column;
+			grid-auto-columns: minmax(0, 1fr);
+		}
+
+		.perf-cut {
+			left: -10px;
+			right: auto;
+			top: 0;
+			bottom: 0;
+			width: 20px;
+			height: auto;
+		}
+
+		.perf-cut::before {
+			left: 9px;
+			right: auto;
+			top: 18px;
+			bottom: 18px;
+			border-top: 0;
+			border-left: 2px dashed currentColor;
+		}
+
+		.perf-cut i:first-child {
+			left: 0;
+			top: -10px;
+		}
+
+		.perf-cut i:last-child {
+			left: 0;
+			right: auto;
+			top: auto;
+			bottom: -10px;
+		}
+
+		/* The lockup is a 44px target with its name centred, so the heading sits
+		   in a box of the same height and the two columns start on one line. */
+		.ask {
+			min-height: 44px;
+			display: flex;
+			align-items: center;
+		}
+
+		.base {
+			display: flex;
+			flex-wrap: wrap;
+			justify-content: space-between;
+			align-items: center;
+			gap: 0 var(--space-6);
+		}
+
+		nav {
+			display: flex;
+			flex-wrap: wrap;
+			gap: 0 var(--space-5);
+		}
+	}
+
+	@media (forced-colors: active) {
+		.stub {
+			border: 1.5px solid CanvasText;
+		}
+	}
+</style>

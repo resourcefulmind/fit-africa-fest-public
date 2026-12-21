@@ -1,0 +1,29 @@
+# Meeting minutes and other committee documents stay local
+*.docx
+
+# Scratch working files
+.scratch/
+
+# Dependencies and build output
+node_modules/
+dist/
+.astro/
+.wrangler/
+
+# Local secrets
+.dev.vars
+.env
+.env.*
+
+.DS_Store
+
+# Design working files: third-party references and scratch
+/design/
+.impeccable/*
+!.impeccable/surfaces/
+!.impeccable/design.json
+!.impeccable/config.json
+
+# Playwright output
+test-results/
+playwright-report/

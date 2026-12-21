@@ -1,0 +1,511 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../layouts/Staff.astro";
+import { forbidden } from "../../lib/auth/refusals";
+import { saveSettings, settingsForm, type SettingField, type SettingsForm } from "../../lib/admin/settings";
+import { afterEdit } from "../../lib/content/admin";
+import { naira } from "../../lib/money";
+import { roomSettingsForm, saveRoomSettings, type RoomSettingField, type RoomSettingsForm } from "../../lib/rooms/settings";
+import { getSettings } from "../../lib/settings";
+import { squadsOpen } from "../../lib/squads/open";
+import { saveSquadSettings, squadSettingsForm, type SquadSettingsForm, type SquadTextField } from "../../lib/squads/settings";
+import { CONTACT_EMAIL, VENUE } from "../../lib/site";
+import { loadSocials, saveSocials, type Platform } from "../../lib/socials";
+import { helpContact, helpReply, saveHelpContact, type HelpField } from "../../lib/whatsapp/help";
+
+export const prerender = false;
+
+const me = Astro.locals.staff;
+if (!me) return Astro.redirect("/signin", 303);
+
+const MESSAGES: Record<SettingField, string> = {
+	price: "Enter the price in naira, for example 50,000.",
+	capacity: "Enter the number of Places as a whole number, for example 200.",
+	lastChangeDay: "Choose the last day for changes.",
+	salesOpen: "Choose the date and time online sales open, in Lagos time.",
+};
+
+let settings = await getSettings(env.DB);
+let values: SettingsForm = settingsForm(settings);
+let invalid: SettingField[] = [];
+let refusal: string | null = null;
+
+const ROOM_MESSAGES: Record<RoomSettingField, string> = {
+	roomPrice: "Enter the room price in naira, for example 50,000, or leave it empty until the hotel confirms it.",
+	roomBlock: "Enter the number of rooms as a whole number, or leave it empty until the hotel confirms it.",
+	lastRoomDay: "Choose the last day a room can be added or changed, or leave it empty.",
+};
+let roomValues: RoomSettingsForm = roomSettingsForm(settings);
+let roomInvalid: RoomSettingField[] = [];
+let roomRefusal: string | null = null;
+
+const SQUAD_MESSAGES: Record<SquadTextField, string> = {
+	squadPrice: `Enter the Squad price in whole naira, divisible by 5 and at most five Tickets (${naira(5 * settings.priceKobo)}), for example 200,000.`,
+	squadsEnd: "Choose the date and time Squads come off sale, in Lagos time.",
+};
+let squadValues: SquadSettingsForm = squadSettingsForm(settings);
+let squadInvalid: SquadTextField[] = [];
+let squadRefusal: string | null = null;
+
+const HELP_MESSAGES: Record<HelpField, string> = {
+	name: "Enter the name the reply gives, up to 60 characters, or clear both fields.",
+	phone: "Enter their WhatsApp number, for example 0803 123 4567, or clear both fields.",
+};
+const help = await helpContact(env.DB);
+let helpValues = { name: help.name ?? "", phone: help.phone ? `+${help.phone}` : "" };
+let helpInvalid: HelpField[] = [];
+
+const SOCIAL_MESSAGES: Record<Platform, string> = {
+	instagram: "Enter the Instagram handle, for example @fitafricafest, or the profile link, or leave it empty.",
+	tiktok: "Enter the TikTok handle, for example @fitafricafest, or the profile link, or leave it empty.",
+};
+const socials = await loadSocials(env.DB);
+let socialValues: Record<Platform, string> = {
+	instagram: socials.instagram ? `@${socials.instagram}` : "",
+	tiktok: socials.tiktok ? `@${socials.tiktok}` : "",
+};
+let socialInvalid: Platform[] = [];
+
+const posted = Astro.request.method === "POST" ? await Astro.request.formData() : null;
+
+// The Accommodation form is its own form and save, so a typo in one never blocks the other.
+// The WhatsApp reply's help contact is its own form and save too.
+if (posted?.get("form") === "squads") {
+	// A frozen Squad price is not in the form (its field is disabled), so it is sent back unchanged.
+	squadValues = {
+		squadPrice: posted.has("squadPrice") ? String(posted.get("squadPrice") ?? "") : squadValues.squadPrice,
+		squadsOn: posted.get("squadsOn") === "yes",
+		squadsEnd: String(posted.get("squadsEnd") ?? ""),
+	};
+	const result = await saveSquadSettings(env.DB, squadValues, me, Date.now());
+	if (result.ok) {
+		// Home and the Programme point to /squad only while Squads are on sale.
+		if (result.changed.length > 0) await afterEdit(Astro.url.origin);
+		return Astro.redirect(`/admin/settings?squads=${result.changed.length}#squads`, 303);
+	}
+	if (result.reason === "forbidden") return forbidden();
+	if (result.reason === "invalid") squadInvalid = result.fields;
+	else {
+		squadRefusal = `A Squad is paid, so the Squad price stays at ${naira(settings.squadPriceKobo)}.`;
+	}
+	Astro.response.status = 422;
+	// The form shows the price as it now stands: a Squad may have been paid since the page loaded.
+	settings = await getSettings(env.DB);
+	if (squadRefusal) squadValues.squadPrice = squadSettingsForm(settings).squadPrice;
+} else if (posted?.get("form") === "socials") {
+	socialValues = { instagram: String(posted.get("instagram") ?? ""), tiktok: String(posted.get("tiktok") ?? "") };
+	const result = await saveSocials(env.DB, socialValues, me.id, Date.now());
+	if (result.ok) {
+		// Every public page's footer links to them.
+		if (result.changed) await afterEdit(Astro.url.origin);
+		return Astro.redirect(`/admin/settings?socials=${result.changed ? 1 : 0}#socials`, 303);
+	}
+	socialInvalid = result.fields;
+	Astro.response.status = 422;
+} else if (posted?.get("form") === "whatsapp") {
+	helpValues = { name: String(posted.get("helpName") ?? ""), phone: String(posted.get("helpPhone") ?? "") };
+	const result = await saveHelpContact(env.DB, helpValues, me.id, Date.now());
+	if (result.ok) return Astro.redirect(`/admin/settings?whatsapp=${result.changed ? 1 : 0}#whatsapp`, 303);
+	helpInvalid = result.fields;
+	Astro.response.status = 422;
+} else if (posted?.get("form") === "rooms") {
+	const text = (key: RoomSettingField) => String(posted.get(key) ?? "");
+	roomValues = { roomPrice: text("roomPrice"), roomBlock: text("roomBlock"), lastRoomDay: text("lastRoomDay") };
+	const result = await saveRoomSettings(env.DB, roomValues, me, Date.now());
+	if (result.ok) {
+		// The Stay page words the Accommodation offer from these settings.
+		if (result.changed.length > 0) await afterEdit(Astro.url.origin);
+		return Astro.redirect(`/admin/settings?rooms=${result.changed.length}#rooms`, 303);
+	}
+	if (result.reason === "forbidden") return forbidden();
+	if (result.reason === "invalid") roomInvalid = result.fields;
+	else roomRefusal = `${result.roomsTaken} rooms are already paid for or held, so the Room Block cannot be smaller than that.`;
+	Astro.response.status = 422;
+} else if (posted !== null) {
+	const form = posted;
+	const text = (key: SettingField) => String(form.get(key) ?? "");
+	// A frozen price is not in the form (its field is disabled), so it is sent back unchanged.
+	values = {
+		price: form.has("price") ? text("price") : values.price,
+		capacity: text("capacity"),
+		lastChangeDay: text("lastChangeDay"),
+		salesOpen: text("salesOpen"),
+	};
+
+	const result = await saveSettings(env.DB, values, me, Date.now());
+	if (result.ok) return Astro.redirect(`/admin/settings?saved=${result.changed.length}`, 303);
+	if (result.reason === "forbidden") return forbidden();
+	if (result.reason === "invalid") invalid = result.fields;
+	else if (result.reason === "price-frozen") {
+		refusal = `A Registration is paid, so the price stays at ${naira(settings.priceKobo)}.`;
+		values.price = settingsForm(settings).price;
+	} else if (result.reason === "below-squad-share") {
+		refusal = `Five Tickets at that price would cost less than a Squad (${naira(settings.squadPriceKobo)}). Lower the Squad price first.`;
+	} else {
+		refusal = `${result.placesTaken} Places are already taken, so the capacity cannot be lower than that.`;
+	}
+	Astro.response.status = 422;
+	settings = await getSettings(env.DB);
+}
+
+const saved = Astro.request.method === "GET" ? Astro.url.searchParams.get("saved") : null;
+const roomsSaved = Astro.request.method === "GET" ? Astro.url.searchParams.get("rooms") : null;
+const squadsSaved = Astro.request.method === "GET" ? Astro.url.searchParams.get("squads") : null;
+const squadErrorId = (field: SquadTextField) => (squadInvalid.includes(field) ? `${field}-error` : undefined);
+const squadsNow = squadsOpen(settings, Date.now());
+const helpSaved = Astro.request.method === "GET" ? Astro.url.searchParams.get("whatsapp") : null;
+const socialsSaved = Astro.request.method === "GET" ? Astro.url.searchParams.get("socials") : null;
+const socialErrorId = (platform: Platform) => (socialInvalid.includes(platform) ? `${platform}-error` : undefined);
+// The reply as it reads now, from what is saved.
+const replyNow = helpReply(await helpContact(env.DB));
+const roomErrorId = (field: RoomSettingField) => (roomInvalid.includes(field) ? `${field}-error` : undefined);
+const errorId = (field: SettingField) => (invalid.includes(field) ? `${field}-error` : undefined);
+---
+
+<Staff title="Settings">
+	<h1>Settings</h1>
+
+	{
+		saved !== null && (
+			<p class="notice" data-kind="ok" role="status">
+				{saved === "0" ? "Nothing changed." : "Settings saved."}
+			</p>
+		)
+	}
+	{
+		(refusal || invalid.length > 0) && (
+			<div class="notice" data-kind="error" role="alert" data-error-summary tabindex="-1">
+				<p>The settings were not saved.</p>
+				<ul>
+					{refusal && <li>{refusal}</li>}
+					{invalid.map((field) => (
+						<li>{MESSAGES[field]}</li>
+					))}
+				</ul>
+			</div>
+		)
+	}
+
+	<form method="post" class="stack" novalidate>
+		<label>
+			Price in naira
+			<input
+				name="price"
+				inputmode="decimal"
+				autocomplete="off"
+				value={values.price}
+				required
+				disabled={settings.priceFrozen}
+				aria-invalid={invalid.includes("price") ? "true" : undefined}
+				aria-describedby={settings.priceFrozen ? "price-frozen" : errorId("price")}
+			/>
+		</label>
+		{
+			settings.priceFrozen && (
+				<p id="price-frozen" class="muted">
+					Locked: a Registration is paid, so everyone pays {naira(settings.priceKobo)}.
+				</p>
+			)
+		}
+		{invalid.includes("price") && <p id="price-error" class="field-error">{MESSAGES.price}</p>}
+
+		<label>
+			Places
+			<input
+				name="capacity"
+				inputmode="numeric"
+				autocomplete="off"
+				value={values.capacity}
+				required
+				aria-invalid={invalid.includes("capacity") ? "true" : undefined}
+				aria-describedby={errorId("capacity") ?? "capacity-hint"}
+			/>
+		</label>
+		<p id="capacity-hint" class="muted">A Guest and a Plus-One take one Place each.</p>
+		{invalid.includes("capacity") && <p id="capacity-error" class="field-error">{MESSAGES.capacity}</p>}
+
+		<label>
+			Change Deadline
+			<input
+				name="lastChangeDay"
+				type="date"
+				value={values.lastChangeDay}
+				required
+				aria-invalid={invalid.includes("lastChangeDay") ? "true" : undefined}
+				aria-describedby={errorId("lastChangeDay") ?? "deadline-hint"}
+			/>
+		</label>
+		<p id="deadline-hint" class="muted">Names and Plus-Ones can change until 23:59 Lagos time on this day.</p>
+		{invalid.includes("lastChangeDay") && <p id="lastChangeDay-error" class="field-error">{MESSAGES.lastChangeDay}</p>}
+
+		<label>
+			Online sales open
+			<input
+				name="salesOpen"
+				type="datetime-local"
+				value={values.salesOpen}
+				required
+				aria-invalid={invalid.includes("salesOpen") ? "true" : undefined}
+				aria-describedby={errorId("salesOpen") ?? "sales-hint"}
+			/>
+		</label>
+		<p id="sales-hint" class="muted">Lagos time. Reps can record Assisted Sales before this. Only online payment waits for it.</p>
+		{invalid.includes("salesOpen") && <p id="salesOpen-error" class="field-error">{MESSAGES.salesOpen}</p>}
+
+		<button type="submit" class="button">Save settings</button>
+	</form>
+
+	<h2 id="rooms">Accommodation</h2>
+	<p class="muted">
+		One room type at {VENUE.name} for the night of Saturday 5 December. Rooms are offered on the Register and
+		Assisted Sale forms only once the room price and the Room Block are set.
+	</p>
+	{
+		roomsSaved !== null && (
+			<p class="notice" data-kind="ok" role="status">
+				{roomsSaved === "0" ? "Nothing changed." : "Accommodation saved."}
+			</p>
+		)
+	}
+	{
+		(roomRefusal || roomInvalid.length > 0) && (
+			<div class="notice" data-kind="error" role="alert" data-error-summary tabindex="-1">
+				<p>The Accommodation settings were not saved.</p>
+				<ul>
+					{roomRefusal && <li>{roomRefusal}</li>}
+					{roomInvalid.map((field) => (
+						<li>{ROOM_MESSAGES[field]}</li>
+					))}
+				</ul>
+			</div>
+		)
+	}
+	<form method="post" action="/admin/settings#rooms" class="stack" novalidate>
+		<input type="hidden" name="form" value="rooms" />
+		<label>
+			Room price (naira)
+			<input
+				name="roomPrice"
+				inputmode="decimal"
+				autocomplete="off"
+				value={roomValues.roomPrice}
+				aria-invalid={roomInvalid.includes("roomPrice") ? "true" : undefined}
+				aria-describedby={roomErrorId("roomPrice") ?? "roomPrice-hint"}
+			/>
+		</label>
+		<p id="roomPrice-hint" class="muted">On top of the Ticket price. Leave empty until the hotel confirms it.</p>
+		{roomInvalid.includes("roomPrice") && <p id="roomPrice-error" class="field-error">{ROOM_MESSAGES.roomPrice}</p>}
+
+		<label>
+			Room Block
+			<input
+				name="roomBlock"
+				inputmode="numeric"
+				autocomplete="off"
+				value={roomValues.roomBlock}
+				aria-invalid={roomInvalid.includes("roomBlock") ? "true" : undefined}
+				aria-describedby={roomErrorId("roomBlock") ?? "roomBlock-hint"}
+			/>
+		</label>
+		<p id="roomBlock-hint" class="muted">Rooms secured from the hotel. One room per Registration.</p>
+		{roomInvalid.includes("roomBlock") && <p id="roomBlock-error" class="field-error">{ROOM_MESSAGES.roomBlock}</p>}
+
+		<label>
+			Room Cut-off
+			<input
+				name="lastRoomDay"
+				type="date"
+				value={roomValues.lastRoomDay}
+				aria-invalid={roomInvalid.includes("lastRoomDay") ? "true" : undefined}
+				aria-describedby={roomErrorId("lastRoomDay") ?? "lastRoomDay-hint"}
+			/>
+		</label>
+		<p id="lastRoomDay-hint" class="muted">Rooms can be added or changed until 23:59 Lagos time on this day.</p>
+		{roomInvalid.includes("lastRoomDay") && <p id="lastRoomDay-error" class="field-error">{ROOM_MESSAGES.lastRoomDay}</p>}
+
+		<button type="submit" class="button">Save Accommodation</button>
+	</form>
+
+	<h2 id="squads">Squads</h2>
+	<p class="muted">
+		Five Guests registered and paid for together by their Squad Lead, with no Plus-Ones. Squads are offered at /squad only while
+		switched on, after online sales open and before the end below.
+	</p>
+	<p class="muted" id="squads-now">{squadsNow ? "Squads are on sale now." : "Squads are not on sale now."}</p>
+	{
+		squadsSaved !== null && (
+			<p class="notice" data-kind="ok" role="status">
+				{squadsSaved === "0" ? "Nothing changed." : "Squads saved."}
+			</p>
+		)
+	}
+	{
+		(squadRefusal || squadInvalid.length > 0) && (
+			<div class="notice" data-kind="error" role="alert" data-error-summary tabindex="-1">
+				<p>The Squad settings were not saved.</p>
+				<ul>
+					{squadRefusal && <li>{squadRefusal}</li>}
+					{squadInvalid.map((field) => (
+						<li>{SQUAD_MESSAGES[field]}</li>
+					))}
+				</ul>
+			</div>
+		)
+	}
+	<form method="post" action="/admin/settings#squads" class="stack" novalidate>
+		<input type="hidden" name="form" value="squads" />
+		<label>
+			Squad price (naira)
+			<input
+				name="squadPrice"
+				inputmode="decimal"
+				autocomplete="off"
+				value={squadValues.squadPrice}
+				required
+				disabled={settings.squadPriceFrozen}
+				aria-invalid={squadInvalid.includes("squadPrice") ? "true" : undefined}
+				aria-describedby={settings.squadPriceFrozen ? "squadPrice-frozen" : (squadErrorId("squadPrice") ?? "squadPrice-hint")}
+			/>
+		</label>
+		{
+			settings.squadPriceFrozen ? (
+				<p id="squadPrice-frozen" class="muted">
+					Locked: a Squad is paid, so every Squad pays {naira(settings.squadPriceKobo)}.
+				</p>
+			) : (
+				<p id="squadPrice-hint" class="muted">
+					For all five. Whole naira, divisible by 5, so each Squad share is whole naira, and at most five Tickets ({naira(5 * settings.priceKobo)}).
+				</p>
+			)
+		}
+		{squadInvalid.includes("squadPrice") && <p id="squadPrice-error" class="field-error">{SQUAD_MESSAGES.squadPrice}</p>}
+
+		<label class="check">
+			<input type="checkbox" name="squadsOn" value="yes" checked={squadValues.squadsOn} />
+			Squads are on sale (untick to take them off)
+		</label>
+
+		<label>
+			Squads end
+			<input
+				name="squadsEnd"
+				type="datetime-local"
+				value={squadValues.squadsEnd}
+				required
+				aria-invalid={squadInvalid.includes("squadsEnd") ? "true" : undefined}
+				aria-describedby={squadErrorId("squadsEnd") ?? "squadsEnd-hint"}
+			/>
+		</label>
+		<p id="squadsEnd-hint" class="muted">Lagos time. No new Squad can be started from then on; one already started can still be paid.</p>
+		{squadInvalid.includes("squadsEnd") && <p id="squadsEnd-error" class="field-error">{SQUAD_MESSAGES.squadsEnd}</p>}
+
+		<button type="submit" class="button">Save Squads</button>
+	</form>
+
+	<h2 id="whatsapp">WhatsApp replies</h2>
+	<p class="muted">
+		Nobody reads messages sent to the ticket number. Anyone who writes to it gets one automatic reply, pointing them to this
+		person for help. Leave both empty and the reply points to {CONTACT_EMAIL} only.
+	</p>
+	{
+		helpSaved !== null && (
+			<p class="notice" data-kind="ok" role="status">
+				{helpSaved === "0" ? "Nothing changed." : "WhatsApp reply saved."}
+			</p>
+		)
+	}
+	{
+		helpInvalid.length > 0 && (
+			<div class="notice" data-kind="error" role="alert" data-error-summary tabindex="-1">
+				<p>The WhatsApp reply was not saved.</p>
+				<ul>
+					{helpInvalid.map((field) => (
+						<li>{HELP_MESSAGES[field]}</li>
+					))}
+				</ul>
+			</div>
+		)
+	}
+	<form method="post" action="/admin/settings#whatsapp" class="stack" novalidate>
+		<input type="hidden" name="form" value="whatsapp" />
+		<label>
+			Name for help
+			<input
+				name="helpName"
+				maxlength="60"
+				autocomplete="off"
+				value={helpValues.name}
+				aria-invalid={helpInvalid.includes("name") ? "true" : undefined}
+			/>
+		</label>
+		<label>
+			Their WhatsApp number
+			<input
+				name="helpPhone"
+				type="tel"
+				autocomplete="off"
+				value={helpValues.phone}
+				aria-invalid={helpInvalid.includes("phone") ? "true" : undefined}
+				aria-describedby="reply-now"
+			/>
+		</label>
+		<p id="reply-now" class="muted">The reply now reads: "{replyNow}"</p>
+		<button type="submit" class="button">Save WhatsApp reply</button>
+	</form>
+
+	<h2 id="socials">Instagram and TikTok</h2>
+	<p class="muted">
+		The footer of every public page links to these accounts. The codes on the Wristbands open fitafricafest.com/instagram
+		and fitafricafest.com/tiktok, which go to whatever is saved here, so a renamed account needs no reprint.
+	</p>
+	{
+		socialsSaved !== null && (
+			<p class="notice" data-kind="ok" role="status">
+				{socialsSaved === "0" ? "Nothing changed." : "Instagram and TikTok saved. The public pages show them within a minute."}
+			</p>
+		)
+	}
+	{
+		socialInvalid.length > 0 && (
+			<div class="notice" data-kind="error" role="alert" data-error-summary tabindex="-1">
+				<p>Instagram and TikTok were not saved.</p>
+				<ul>
+					{socialInvalid.map((platform) => (
+						<li>{SOCIAL_MESSAGES[platform]}</li>
+					))}
+				</ul>
+			</div>
+		)
+	}
+	<form method="post" action="/admin/settings#socials" class="stack" novalidate>
+		<input type="hidden" name="form" value="socials" />
+		<label>
+			Instagram
+			<input
+				name="instagram"
+				autocomplete="off"
+				autocapitalize="none"
+				spellcheck="false"
+				value={socialValues.instagram}
+				aria-invalid={socialInvalid.includes("instagram") ? "true" : undefined}
+				aria-describedby={socialErrorId("instagram") ?? "socials-hint"}
+			/>
+		</label>
+		{socialInvalid.includes("instagram") && <p id="instagram-error" class="field-error">{SOCIAL_MESSAGES.instagram}</p>}
+		<label>
+			TikTok
+			<input
+				name="tiktok"
+				autocomplete="off"
+				autocapitalize="none"
+				spellcheck="false"
+				value={socialValues.tiktok}
+				aria-invalid={socialInvalid.includes("tiktok") ? "true" : undefined}
+				aria-describedby={socialErrorId("tiktok") ?? "socials-hint"}
+			/>
+		</label>
+		{socialInvalid.includes("tiktok") && <p id="tiktok-error" class="field-error">{SOCIAL_MESSAGES.tiktok}</p>}
+		<p id="socials-hint" class="muted">The handle, like @fitafricafest, or the link the app shares. Leave one empty to hide it.</p>
+		<button type="submit" class="button">Save Instagram and TikTok</button>
+	</form>
+</Staff>

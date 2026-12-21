@@ -1,0 +1,49 @@
+---
+import { env } from "cloudflare:workers";
+import Staff from "../../layouts/Staff.astro";
+import { homeFor } from "../../lib/auth/roles";
+import { SESSION_COOKIE } from "../../lib/auth/session";
+import { useSignInLink } from "../../lib/auth/signin";
+
+export const prerender = false;
+
+Astro.response.headers.set("Cache-Control", "private, no-store");
+Astro.response.headers.set("Referrer-Policy", "no-referrer");
+
+// GET only shows a button: email scanners that open links would otherwise
+// use up the one-time token before the staff member taps it.
+if (Astro.request.method === "POST") {
+	const form = await Astro.request.formData();
+	const now = Date.now();
+	const result = await useSignInLink(env.DB, String(form.get("t") ?? ""), now);
+	if (!result.ok) return Astro.redirect(`/signin?e=${result.reason}`, 303);
+
+	Astro.cookies.set(SESSION_COOKIE, result.session, {
+		httpOnly: true,
+		secure: true,
+		sameSite: "lax",
+		path: "/",
+		maxAge: Math.floor((result.expiresAt - now) / 1000),
+	});
+	return Astro.redirect(homeFor(result.staff.role), 303);
+}
+
+const token = Astro.url.searchParams.get("t") ?? "";
+---
+
+<Staff title="Sign in">
+	<h1>Staff sign-in</h1>
+	{
+		token ? (
+			<form method="post" class="stack">
+				<input type="hidden" name="t" value={token} />
+				<p class="muted">Tap the button to finish signing in on this device.</p>
+				<button type="submit" class="button">Sign in</button>
+			</form>
+		) : (
+			<p class="notice" data-kind="error" role="alert">
+				This link is incomplete. <a href="/signin">Ask for a new one</a>.
+			</p>
+		)
+	}
+</Staff>

@@ -1,0 +1,1440 @@
+---
+import { env } from "cloudflare:workers";
+import TurnstileOnDemand from "../components/TurnstileOnDemand.astro";
+import AddToCalendar from "../components/site/AddToCalendar.astro";
+import VenueMap from "../components/site/VenueMap.astro";
+import Barcode from "../components/site/Barcode.astro";
+import FaqList from "../components/site/FaqList.astro";
+import InvitedBy from "../components/site/InvitedBy.astro";
+import Footer from "../components/site/Footer.astro";
+import Photo from "../components/site/Photo.astro";
+import ProgrammeList from "../components/site/ProgrammeList.astro";
+import { linkOrigin } from "../lib/auth/link-origin";
+import { calendarEvent } from "../lib/calendar";
+import { partOfDay } from "../lib/content/programme";
+import { loadSiteContent } from "../lib/content/site";
+import { countdown, describeCountdown } from "../lib/countdown";
+import { THE_SWEAT } from "../lib/event";
+import { spokenTime } from "../lib/lagos-time";
+import { PUBLIC_PAGE_CACHE } from "../lib/edge-cache";
+import { naira } from "../lib/money";
+import { HOME_FILM } from "../lib/film";
+import { BY_NIGHT, DAY, NIGHT, photoPreloads } from "../lib/photos";
+import { promoterInvite } from "../lib/promoters/promoters";
+import { paystackFrom } from "../lib/online/paystack";
+import { BRAND_LINE, SQUAD_PATH, SWEAT_PASS_PATH, TERMS_PATH, TICKET_PATH, VENUE } from "../lib/site";
+import { squadOnSalePrice } from "../lib/squads/hold";
+import { sweatPassesOpen } from "../lib/sweat/passes";
+import { homeStayLead, roomOfferLine } from "../lib/stay";
+import Public from "../layouts/Public.astro";
+
+// Rendered on the server and kept at the edge for 60 seconds, so Admin edits
+// to the Programme, Sponsors and FAQ show within a minute with no deploy.
+export const prerender = false;
+Astro.response.headers.set("Cache-Control", PUBLIC_PAGE_CACHE);
+
+const content = await loadSiteContent(env.DB);
+const price = naira(content.priceKobo);
+const count = describeCountdown(countdown(Date.now(), content.firstStartAt, content.span.last));
+// Home's Programme in two halves, a few items each; the Programme page has them all.
+const byDay = content.programme.filter((item) => partOfDay(item) === "day").slice(0, 4);
+const byNight = content.programme.filter((item) => partOfDay(item) === "night").slice(0, 3);
+const topFaqs = content.faqs.slice(0, 5);
+const roomLine = roomOfferLine(price, content.rooms);
+// The Free Workout Pass is the main way in (the committee, 5 Nov 2026): the
+// hero's button goes to the sign-up form just below it, and the ticket for the
+// after party is the line under that button.
+const NIGHT_LINE = `After party: ${price} for you and a Plus-One`;
+const siteKey = String(env.TURNSTILE_SITE_KEY ?? "");
+const now = Date.now();
+// A club's link (`/?code=EKORUN`, docs/specs/promoter-codes.md): the free
+// sign-up credits that Promoter, and every ticket link carries the code while
+// it still gives its discount. Each URL is its own edge-cache entry, so one
+// club's line never shows on another's link.
+const invite = await promoterInvite(env.DB, Astro.url.searchParams.get("code"), now);
+const ticketPath = invite?.usable ? `/register?for=rave&code=${invite.code}#rave` : TICKET_PATH;
+const sweatPassPath = invite ? `/register?for=sweat&code=${invite.code}#sweat` : SWEAT_PASS_PATH;
+const workoutOver = !sweatPassesOpen(now);
+// A Squad (docs/specs/squads.md) under the after party line, only while one can be bought online.
+const squadKobo = await squadOnSalePrice(env.DB, paystackFrom(env) !== null && siteKey !== "" && Boolean(env.TURNSTILE_SECRET_KEY), now);
+const SQUAD_LINE = squadKobo === null ? null : `Squad of 5: ${naira(squadKobo)} for you and 4 friends`;
+// Without the bot check the form cannot be sent, so the section links to Register, which explains.
+const formReady = !workoutOver && siteKey !== "" && Boolean(env.TURNSTILE_SECRET_KEY);
+const workoutTimes = `Accreditation from ${spokenTime(THE_SWEAT.accreditationAt)}, we move at ${spokenTime(THE_SWEAT.startsAt, { bare: true })}, done by ${spokenTime(THE_SWEAT.endsAt)}.`;
+// From 11am on the day the free morning has closed, so the ticket becomes the call.
+const call = workoutOver ? { label: "Get a ticket", href: ticketPath } : { label: "Sign up free", href: "#sign-up" };
+const calendar = calendarEvent(content.span, linkOrigin(env.SITE_URL, Astro.url));
+// The band sets the brand line in two vertical lines, broken after its comma.
+const [brandLead, brandTail] = BRAND_LINE.split(", ");
+---
+
+<Public
+	title="Fit Africa Fest · Workout by day. Rave by night. Sat 5 Dec 2026, Lagos"
+	description={`A free morning workout, then an after party at night, at ${VENUE.name}, Lagos, on Saturday 5 December 2026. Sign up free; the after party is ${price} for you and your Plus-One.`}
+	shareImage="home"
+	shareImageAlt={`Fit Africa Fest, Saturday 5 December 2026, ${VENUE.shortName}, Lagos`}
+	footer={false}
+>
+	{/* The night panel is the LCP image (its clip-path box is a little wider
+	    than the day's), so fetch it before the page has parsed. */}
+	<Fragment slot="head">
+		{photoPreloads(NIGHT).map((p) => <link rel="preload" as="image" fetchpriority="high" {...p} />)}
+	</Fragment>
+	<section class="hero" id="top" data-hero>
+		<div class="panels">
+			{/* Day left in black and white, night right in colour (src/lib/photos.ts). */}
+			<div class="p day"><Photo photo={DAY} priority="eager" /></div>
+			<div class="p night"><Photo photo={NIGHT} priority="high" /></div>
+			<h1 class="disp lines">
+				<span class="h-d"><span>Workout</span> <span>by day.</span></span>{" "}
+				<span class="h-n"><span>Rave</span> <span>by night.</span></span>
+			</h1>
+		</div>
+		<div class="band" data-band>
+			<p class="b-wm"><span>Fit</span> <span>Africa</span> <span>Fest</span> <small>A fitness festival for Lagos</small></p>
+			<p class="b-vert"><b>{VENUE.shortName}</b><br />{VENUE.area}<br />{brandLead},<br />{brandTail}</p>
+			<div class="b-cat" aria-hidden="true">
+				<span class="no">FAF-03</span>
+				<div class="bx"><span>YEAR 3</span><span>LAGOS</span><span>05.12.26</span></div>
+			</div>
+			<ol class="b-list" aria-label="The day at a glance">
+				<li><i>01</i><span>Morning Workout, free</span></li>
+				<li><i>02</i><span>Rave at night</span></li>
+				<li><i>03</i><span>Your Plus-One</span></li>
+				<li><i>04</i><span>Deluxe Suite, extra cost</span></li>
+			</ol>
+			<div class="b-side">
+				<span class="b-no" aria-hidden="true">FAF-03</span>
+				<p class="b-count" data-countdown data-target={content.firstStartAt ?? undefined}>
+					<b>{count.numeral}</b> <small>{count.caption}</small>
+				</p>
+			</div>
+			<div class="b-foot">
+				<p class="v"><b>Sat 05.12.26</b><br />{VENUE.shortName}<br />{VENUE.area}</p>
+				<Barcode />
+			</div>
+			<div class="b-buy">
+				<Barcode class="big" />
+				{workoutOver ? <p class="price" data-price>{price}<small>For you and your Plus-One</small></p> : <p class="price">Free<small>Morning Workout, 13 and over</small></p>}
+				<div class="b-go">
+					<a class="btn dark" href={call.href} data-hero-free={workoutOver ? undefined : ""}>{call.label}</a>
+					{!workoutOver && <a class="night-link" href={ticketPath} data-price>{NIGHT_LINE}</a>}
+					{!workoutOver && SQUAD_LINE && <a class="night-link" href={SQUAD_PATH} data-squad-offer>{SQUAD_LINE}</a>}
+				</div>
+			</div>
+		</div>
+		<div class="buy-m">
+			{workoutOver ? <p class="price" data-price>{price}<small>You + your Plus-One</small></p> : <p class="price">Free<small>Morning Workout, 13 and over</small></p>}
+			<a class="btn" href={call.href} data-hero-free={workoutOver ? undefined : ""}>{call.label}</a>
+			{!workoutOver && <a class="night-link" href={ticketPath} data-price>{NIGHT_LINE}</a>}
+			{!workoutOver && SQUAD_LINE && <a class="night-link" href={SQUAD_PATH} data-squad-offer>{SQUAD_LINE}</a>}
+		</div>
+	</section>
+
+	<section class="light sec signup" id="sign-up" aria-labelledby="sign-up-title" data-sign-up>
+		<div class="wrap su">
+			<div class="su-copy">
+				{invite && <InvitedBy name={invite.name} />}
+				<p class="su-k">Free · Show your pass at the gate</p>
+				<h2 class="disp" id="sign-up-title">Sign up free for the Morning Workout</h2>
+				<p class="lead">
+					Saturday 5 December at {VENUE.name}, {VENUE.area}. {workoutTimes} Anyone aged 13 and over.
+				</p>
+			</div>
+			<div class="su-form">
+				{
+					workoutOver ? (
+						<p class="su-note">The Morning Workout has ended for this year. Thank you for coming.</p>
+					) : !formReady ? (
+						<a class="btn dark" href={sweatPassPath}>Sign up free</a>
+					) : (
+						<form method="post" action="/register?for=sweat" data-home-sign-up>
+							<input type="hidden" name="choice" value="sweat" />
+							{invite && <input type="hidden" name="code" value={invite.code} />}
+							<div class="f">
+								<label for="su-name">Full name</label>
+								<input id="su-name" name="name" required maxlength="100" autocomplete="name" placeholder="As it should read on the pass" />
+							</div>
+							<div class="f">
+								<label for="su-phone">Phone</label>
+								<input id="su-phone" name="phone" type="tel" required autocomplete="tel" placeholder="0803 000 0000" aria-describedby="su-phone-hint" />
+								<p class="hint" id="su-phone-hint">The pass comes here on WhatsApp.</p>
+							</div>
+							<div class="f">
+								<label for="su-email">Email</label>
+								<input id="su-email" name="email" type="email" required maxlength="254" autocomplete="email" placeholder="you@example.com" aria-describedby="su-email-hint" />
+								<p class="hint" id="su-email-hint">We send the pass here.</p>
+							</div>
+							<label class="cb">
+								<input type="checkbox" name="forMinor" value="yes" />
+								<span>I'm signing up a child aged 13 to 17 and I'm their parent or guardian. The phone and email above are mine.</span>
+							</label>
+							<label class="cb">
+								<input type="checkbox" name="mailingList" value="yes" />
+								<span>Tell me about the next Fit Africa Fest.</span>
+							</label>
+							<label class="cb">
+								<input type="checkbox" name="terms" value="yes" required />
+								<span>I agree to the <a href={TERMS_PATH}>Terms and Privacy</a>.</span>
+							</label>
+							{/* Loads when someone starts on the form: this close to the top, the scroll trigger would load it on every visit. */}
+							<div class="cf-turnstile" data-sitekey={siteKey} data-action="sweat" data-theme="light" data-size="flexible" data-load="interaction" />
+							<button type="submit" class="btn dark su-go">Sign up free</button>
+							<p class="su-fine">Your Free Workout Pass shows on screen straight away, and comes to your WhatsApp and email.</p>
+						</form>
+					)
+				}
+			</div>
+			<p class="su-after">
+				Staying for the after party? From 8pm till late, {price} for you and a Plus-One. <a href={ticketPath}>Get a ticket</a>
+			</p>
+		</div>
+	</section>
+
+	<section class="light sec" id="programme">
+		<div class="wrap">
+			<div class="head"><h2 class="disp">Programme</h2><a class="more" href="/programme">Full programme</a></div>
+			<p class="lead">Group workouts for every level in the morning, the afternoon to yourself, then the after party at night.</p>
+			{
+				byDay.length + byNight.length === 0 ? (
+					<ProgrammeList items={[]} />
+				) : (
+					<div class="halves">
+						{byDay.length > 0 && (
+							<section class="half" aria-labelledby="by-day">
+								<h3 id="by-day">By day</h3>
+								<ProgrammeList items={byDay} />
+							</section>
+						)}
+						{byNight.length > 0 && (
+							<section class="half" aria-labelledby="by-night">
+								<h3 id="by-night">By night</h3>
+								<ProgrammeList items={byNight} />
+							</section>
+						)}
+					</div>
+				)
+			}
+		</div>
+	</section>
+
+	<section class="film" aria-labelledby="film-title">
+		<h2 class="visually-hidden" id="film-title">The film</h2>
+		{/* The hero video slot (spec: Media): muted and looping once in view, its poster until then. */}
+		<div class="frame" data-film-slot>
+			<video muted loop playsinline preload="none" poster={HOME_FILM.poster} aria-label={HOME_FILM.label}>
+				<source src={HOME_FILM.src} type="video/mp4" />
+				<track kind="captions" src={HOME_FILM.captions} srclang="en" label="English" />
+			</video>
+			<div class="film-buttons">
+				<button type="button" data-film-play aria-label="Play the film">Play</button>
+				<button type="button" data-film-sound aria-label="Turn the sound on">Sound on</button>
+			</div>
+		</div>
+	</section>
+
+	<section class="sec" id="night">
+		<div class="wrap nightgrid">
+			<div class="nightpic">
+				<Photo photo={BY_NIGHT} class="nightimg" />
+				{/* The night's price as a stamp, leaning on the hero's diagonal: you in neon, your Plus-One in blue. */}
+				<p class="stamp" data-stamp>
+					<span class="st-k">Admit two · FAF-03</span>
+					<span class="st-p">{price}</span>
+					<span class="st-w"><i class="sw guest" aria-hidden="true"></i><i class="sw plus" aria-hidden="true"></i>For you and a Plus-One</span>
+				</p>
+			</div>
+			<div>
+				<h2 class="disp">The after party</h2>
+				<p class="lead">A rave at {VENUE.shortName}, {VENUE.town}, with the friends you made at the Morning Workout. Our third year.</p>
+				<dl class="facts">
+					<div><dt>Where</dt><dd>{VENUE.shortName}, {VENUE.town}</dd></div>
+					<div><dt>When</dt><dd>8pm till late</dd></div>
+				</dl>
+			</div>
+		</div>
+	</section>
+
+	<section class="offer sec" id="offer" data-offer>
+		<div class="wrap">
+			<div class="head"><h2 class="disp">What {price} gets you</h2></div>
+			<div class="cols">
+				<div class="col">
+					<h3>You</h3>
+					<span class="k"><i class="sw guest"></i>Neon wristband</span>
+					<p>The workouts and the party. Food and drinks are included. Vendors will also be there selling extras.</p>
+				</div>
+				<div class="col">
+					<h3>Your Plus-One</h3>
+					<span class="k"><i class="sw plus"></i>Blue wristband</span>
+					<p>Bring one person at no extra cost. They get their own ticket and their own wristband.</p>
+				</div>
+				<div class="col">
+					<h3>A Deluxe Suite, if you want one</h3>
+					<span class="k">Costs extra</span>
+					<p>{roomLine}</p>
+				</div>
+			</div>
+			<div class="go">
+				<p class="price">{price}<small>For you and your Plus-One</small></p>
+				<a class="btn dark" href={ticketPath}>Get a ticket</a>
+				<span class="places">{content.capacity} places in all, and your Plus-One takes one.</span>
+			</div>
+		</div>
+	</section>
+
+	<section class="light sec" id="stay">
+		<div class="wrap staygrid">
+			<div>
+				<div class="head stay-head"><h2 class="disp">Accommodation</h2></div>
+				<p class="lead">{homeStayLead(content.rooms)}</p>
+				<p class="addr">{VENUE.name}<br />{VENUE.street}<br />{VENUE.area}</p>
+				<div class="btns">
+					<a class="btn dark" href={VENUE.mapsUrl} rel="noopener">Open in Google Maps</a>
+					<AddToCalendar event={calendar} icsHref="/fit-africa-fest.ics" />
+					<a class="btn ghost" href="/stay">Accommodation details</a>
+				</div>
+			</div>
+			<VenueMap />
+		</div>
+	</section>
+
+	<section class="sec" id="partners">
+		<div class="wrap">
+			<div class="head"><h2 class="disp">Partners</h2><a class="more" href="/partners">Partner with us</a></div>
+			{
+				content.sponsors.length > 0 ? (
+					<ul class="logos">
+						{content.sponsors.map((s) => {
+							const mark = s.logoUrl ? (
+								<img src={s.logoUrl} alt={s.name} loading="lazy" decoding="async" />
+							) : (
+								<span>{s.name}</span>
+							);
+							return <li>{s.website ? <a href={s.website} rel="sponsored noopener">{mark}</a> : mark}</li>;
+						})}
+					</ul>
+				) : (
+					<p class="pnote">Partners to be announced. We welcome sponsors, drinks partners, services and vendor stalls.</p>
+				)
+			}
+		</div>
+	</section>
+
+	<section class="light sec" id="faq">
+		<div class="wrap">
+			<div class="head"><h2 class="disp">Questions</h2><a class="more" href="/faq">All questions</a></div>
+			<FaqList faqs={topFaqs} openFirst />
+		</div>
+	</section>
+
+	<section class="final" data-final>
+		<div class="wrap">
+			<h2 class="disp"><span>{workoutOver ? `${content.capacity} places.` : "Sign up free."}</span> <em>{count.sentence}</em></h2>
+			<div class="go">
+				<a class="btn" href={call.href}>{call.label}</a>
+				<span class="lead">
+					The after party has {content.capacity} places, {price} for you and your Plus-One. <a href={ticketPath}>Get a ticket</a>
+				</span>
+			</div>
+			<Footer />
+		</div>
+	</section>
+
+	{/* Inert while it waits off-screen, so a keyboard never tabs into it unseen. */}
+	<div class="sticky glass" data-sticky-cta inert>
+		{workoutOver ? <p class="price">{price}<small>You + your Plus-One</small></p> : <p class="price">Free<small>Morning Workout</small></p>}
+		<a class="btn" href={call.href}>{call.label}</a>
+	</div>
+	{formReady && <TurnstileOnDemand />}
+</Public>
+
+<script>
+	// Phone sign-up bar: shown once the hero has left the screen, hidden while
+	// the sign-up form, the offer or the final call (each with its own button) is in view.
+	const bar = document.querySelector<HTMLElement>("[data-sticky-cta]");
+	const hero = document.querySelector("[data-hero]");
+	const calls = [document.querySelector("[data-sign-up]"), document.querySelector("[data-offer]"), document.querySelector("[data-final]")].filter(
+		(el) => el !== null,
+	);
+	if (bar && hero && "IntersectionObserver" in window) {
+		let heroOut = false;
+		const inView = new Set<Element>();
+		const update = () => {
+			const on = heroOut && inView.size === 0;
+			bar.classList.toggle("on", on);
+			bar.inert = !on;
+		};
+		new IntersectionObserver(([entry]) => {
+			heroOut = !entry.isIntersecting;
+			update();
+		}).observe(hero);
+		const callObserver = new IntersectionObserver(
+			(entries) => {
+				for (const e of entries) e.isIntersecting ? inView.add(e.target) : inView.delete(e.target);
+				update();
+			},
+			{ threshold: 0.35 },
+		);
+		calls.forEach((el) => callObserver.observe(el));
+	}
+
+	// The film: plays muted while at least 40% of it is on screen, and pauses
+	// when it leaves. Nothing autoplays for anyone who asked their phone for
+	// reduced motion or to save data; they get the Play button. A Guest who
+	// pauses it keeps it paused.
+	const film = document.querySelector<HTMLVideoElement>("[data-film-slot] video");
+	const playButton = document.querySelector<HTMLButtonElement>("[data-film-play]");
+	const soundButton = document.querySelector<HTMLButtonElement>("[data-film-sound]");
+	if (film && playButton && soundButton) {
+		const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+		const quiet = matchMedia("(prefers-reduced-motion: reduce)").matches || connection?.saveData === true;
+		let held = quiet;
+		let visible = false;
+		const play = () => film.play().catch(() => undefined);
+		const showPlaying = () => {
+			const on = !film.paused;
+			playButton.textContent = on ? "Pause" : "Play";
+			playButton.setAttribute("aria-label", on ? "Pause the film" : "Play the film");
+		};
+		const showSound = () => {
+			soundButton.textContent = film.muted ? "Sound on" : "Sound off";
+			soundButton.setAttribute("aria-label", film.muted ? "Turn the sound on" : "Turn the sound off");
+		};
+		film.addEventListener("play", showPlaying);
+		film.addEventListener("pause", showPlaying);
+		film.addEventListener("volumechange", showSound);
+		playButton.addEventListener("click", () => {
+			held = !film.paused;
+			if (held) film.pause();
+			else play();
+		});
+		soundButton.addEventListener("click", () => {
+			film.muted = !film.muted;
+		});
+		if ("IntersectionObserver" in window) {
+			new IntersectionObserver(
+				([entry]) => {
+					visible = entry.isIntersecting;
+					if (visible && !held) play();
+					else if (!visible) film.pause();
+				},
+				{ threshold: 0.4 },
+			).observe(film);
+		}
+	}
+</script>
+
+<style>
+	/* Hero: day and night on one diagonal, the band beneath. The panel sizes
+	   (62% by 480px, 60% by the viewport less 290px) are also in
+	   src/lib/photos.ts, which picks image widths from them: change both. */
+	.hero {
+		position: relative;
+		background: var(--color-ink);
+	}
+
+	.panels {
+		position: relative;
+		height: 480px;
+		overflow: hidden;
+	}
+
+	.p {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		width: 62%;
+	}
+
+	/* Darkened top and bottom so the nav and the hero lines read on any photo. */
+	.p::after {
+		content: "";
+		position: absolute;
+		inset: 0;
+		background: linear-gradient(180deg, rgb(0 0 0 / 0.45), rgb(0 0 0 / 0) 40%, rgb(0 0 0 / 0.5));
+	}
+
+	.day {
+		left: 0;
+		background: var(--color-photo-day);
+		clip-path: polygon(0 0, 95% 0, 66% 100%, 0 100%);
+	}
+
+	.night {
+		right: 0;
+		background: var(--color-photo-night);
+		clip-path: polygon(33% 0, 100% 0, 100% 100%, 4% 100%);
+	}
+
+	.lines {
+		font-size: var(--text-display-hero);
+	}
+
+	.h-d,
+	.h-n {
+		position: absolute;
+		bottom: 18px;
+		z-index: 2;
+	}
+
+	.h-d span,
+	.h-n span {
+		display: block;
+	}
+
+	.h-d {
+		left: var(--pad);
+	}
+
+	.h-n {
+		right: var(--pad);
+		text-align: right;
+	}
+
+	/* The band: every fact on one flat neon strip. */
+	.band {
+		--focus-ring: var(--color-ink);
+		background: var(--color-neon);
+		color: var(--color-ink);
+		display: grid;
+		grid-template-columns: auto 1fr auto;
+		gap: var(--space-3) var(--space-4);
+		padding: var(--space-4) var(--pad) var(--space-3);
+	}
+
+	.b-wm {
+		font-family: var(--font-display);
+		font-size: 38px;
+		line-height: 0.86;
+		text-transform: uppercase;
+	}
+
+	.b-wm > span {
+		display: block;
+	}
+
+	.b-wm small {
+		display: block;
+		font-family: var(--font-body);
+		font-weight: var(--weight-heavy);
+		font-size: 11px;
+		letter-spacing: 0.06em;
+		margin-top: var(--space-2);
+		line-height: 1.3;
+		max-width: 12ch;
+	}
+
+	.b-vert,
+	.b-cat,
+	.b-buy {
+		display: none;
+	}
+
+	.b-list {
+		list-style: none;
+		padding: 0;
+		display: flex;
+		gap: var(--space-2);
+		justify-content: center;
+	}
+
+	.b-list li {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 6px;
+	}
+
+	.b-list i {
+		font-style: normal;
+		font-weight: var(--weight-heavy);
+		font-size: 11px;
+	}
+
+	.b-list span {
+		writing-mode: vertical-rl;
+		font-weight: var(--weight-heavy);
+		font-size: 11px;
+		letter-spacing: 0.05em;
+		text-transform: uppercase;
+	}
+
+	.b-side {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-end;
+		justify-content: space-between;
+		gap: var(--space-2);
+	}
+
+	.b-no {
+		writing-mode: vertical-rl;
+		font-family: var(--font-display);
+		font-size: 20px;
+		line-height: 1;
+	}
+
+	.b-count b {
+		display: block;
+		font-family: var(--font-display);
+		font-weight: var(--weight-regular);
+		font-size: 38px;
+		line-height: 0.85;
+		text-align: right;
+		text-transform: uppercase;
+	}
+
+	.b-count small {
+		display: block;
+		font-weight: var(--weight-heavy);
+		font-size: 11px;
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+		text-align: right;
+		margin-top: var(--space-1);
+	}
+
+	.b-foot {
+		grid-column: 1 / -1;
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		border-top: 1.5px solid var(--color-ink);
+		padding-top: 9px;
+	}
+
+	.b-foot .v {
+		font-weight: var(--weight-semibold);
+		font-size: 11px;
+		line-height: 1.4;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+	}
+
+	.b-foot b {
+		font-weight: var(--weight-heavy);
+	}
+
+	.buy-m {
+		background: var(--color-ink);
+		padding: var(--space-4) var(--pad) var(--space-5);
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		align-items: center;
+		gap: var(--space-3);
+	}
+
+	/* The after party's ticket, under the free sign-up. */
+	.night-link {
+		font-weight: var(--weight-semibold);
+		font-size: 14px;
+		line-height: 1.35;
+		text-decoration: underline;
+		text-underline-offset: 3px;
+		text-wrap: balance;
+	}
+
+	.buy-m .night-link {
+		flex-basis: 100%;
+		color: var(--color-paper);
+	}
+
+	/* Programme: By day and By night, each headed by its wristband's colour
+	   (white for the workout band, neon for the after party). */
+	.halves {
+		display: grid;
+		gap: var(--space-8);
+		margin-top: var(--space-7);
+	}
+
+	.half h3 {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+		font-weight: var(--weight-heavy);
+		font-size: 18px;
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+	}
+
+	.half h3::before {
+		content: "";
+		width: 34px;
+		height: 12px;
+		background: var(--color-card);
+		box-shadow: inset 0 0 0 1.5px var(--color-ink);
+	}
+
+	.half + .half h3::before {
+		background: var(--color-neon);
+	}
+
+	.half :global(.prog) {
+		margin-top: var(--space-4);
+	}
+
+	/* The after party's price, stamped on its photo. */
+	.nightpic {
+		position: relative;
+	}
+
+	.stamp {
+		position: absolute;
+		right: var(--space-4);
+		bottom: var(--space-5);
+		display: grid;
+		justify-items: start;
+		gap: 6px;
+		padding: 14px 18px 16px;
+		background: var(--color-ink);
+		color: var(--color-neon);
+		border: 5px double var(--color-neon);
+		transform: rotate(-7deg);
+		transform-origin: bottom right;
+	}
+
+	.st-k {
+		font-weight: var(--weight-heavy);
+		font-size: 11px;
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+	}
+
+	.st-p {
+		font-family: var(--font-display);
+		font-size: 52px;
+		line-height: 0.9;
+	}
+
+	.st-w {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		font-weight: var(--weight-semibold);
+		font-size: 13px;
+		color: var(--color-paper);
+	}
+
+	.st-w .sw {
+		width: 18px;
+		height: 8px;
+	}
+
+	.st-w .sw + .sw {
+		margin-right: 4px;
+	}
+
+	/* Sign up free: the Free Workout Pass form, straight under the hero. Fields
+	   and boxes match the Register page's, and the form posts there, so its
+	   errors, repeat sign-ups and the pass itself work exactly as on Register. */
+	.su {
+		display: grid;
+		gap: var(--space-6);
+		grid-template-areas: "copy" "form" "after";
+	}
+
+	.su-copy {
+		grid-area: copy;
+	}
+
+	.su-form {
+		grid-area: form;
+	}
+
+	.su-after {
+		grid-area: after;
+		font-weight: var(--weight-semibold);
+		max-width: 46ch;
+	}
+
+	.su-after a {
+		text-decoration: underline;
+		text-underline-offset: 3px;
+	}
+
+	.su-k {
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+		color: var(--color-muted-on-paper);
+	}
+
+	.su-copy h2 {
+		margin-top: var(--space-3);
+		font-size: var(--text-display);
+		max-width: 11ch;
+	}
+
+	.su-copy .lead {
+		margin-top: var(--space-5);
+	}
+
+	.su-form form {
+		display: grid;
+		gap: var(--space-4);
+		padding: var(--space-5);
+		background: var(--color-card);
+		border: 2px solid var(--color-ink);
+	}
+
+	.su-note {
+		font-weight: var(--weight-semibold);
+	}
+
+	.f label {
+		display: block;
+		font-size: var(--text-field-label);
+		font-weight: var(--weight-semibold);
+		margin-bottom: var(--space-2);
+	}
+
+	.f input {
+		width: 100%;
+		height: 56px;
+		padding: 0 var(--space-4);
+		font: inherit;
+		font-size: 17px;
+		color: var(--color-ink);
+		background: var(--color-card);
+		border: 1px solid var(--color-line-on-paper);
+		border-radius: var(--radius-field);
+		transition:
+			border-color var(--duration-field),
+			box-shadow var(--duration-field);
+	}
+
+	.f input::placeholder {
+		color: var(--color-muted-on-paper);
+	}
+
+	.f input:hover {
+		border-color: rgba(11, 12, 14, 0.4);
+	}
+
+	.f input:focus {
+		outline: none;
+		border-color: var(--color-ink);
+		box-shadow: 0 0 0 4px var(--color-neon);
+	}
+
+	.hint {
+		margin-top: var(--space-2);
+		font-size: 13px;
+		color: var(--color-muted-on-paper);
+	}
+
+	.cb {
+		display: flex;
+		gap: var(--space-3);
+		align-items: flex-start;
+		font-size: 15px;
+		cursor: pointer;
+	}
+
+	.cb input {
+		appearance: none;
+		flex: none;
+		width: 22px;
+		height: 22px;
+		margin: 1px 0 0;
+		border: 1.5px solid var(--color-ink);
+		border-radius: var(--radius-field);
+		background: var(--color-card);
+		display: grid;
+		place-content: center;
+		cursor: pointer;
+	}
+
+	.cb input:checked {
+		background: var(--color-ink);
+	}
+
+	.cb input:checked::after {
+		content: "";
+		width: 10px;
+		height: 6px;
+		border-left: 2px solid var(--color-neon);
+		border-bottom: 2px solid var(--color-neon);
+		transform: translateY(-1px) rotate(-45deg);
+	}
+
+	.cb input:focus-visible {
+		outline: 3px solid var(--color-ink);
+		outline-offset: 3px;
+	}
+
+	.cb a {
+		text-underline-offset: 3px;
+	}
+
+	.su-go {
+		width: 100%;
+	}
+
+	.su-fine {
+		font-size: 13px;
+		color: var(--color-muted-on-paper);
+	}
+
+	/* By day follows on the same paper, so a 2px ink rule opens it. */
+	.signup + #programme {
+		padding-top: 0;
+	}
+
+	.signup + #programme .head {
+		border-top: 2px solid var(--color-ink);
+		padding-top: var(--space-8);
+	}
+
+	/* The film slot, out of the first viewport to protect load time. */
+	.frame {
+		aspect-ratio: 16 / 9;
+		background: var(--color-photo-night);
+		position: relative;
+	}
+
+	.frame video {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+	}
+
+	/* Top right, clear of the film's own word band along its bottom edge. */
+	.film-buttons {
+		position: absolute;
+		top: var(--space-3);
+		right: var(--space-3);
+		display: flex;
+		gap: var(--space-2);
+	}
+
+	.film-buttons button {
+		min-height: 44px;
+		padding: 0 var(--space-4);
+		border: 1.5px solid rgb(243 243 239 / 0.7);
+		border-radius: 999px;
+		background: rgb(11 12 14 / 0.72);
+		color: var(--color-paper);
+		font: inherit;
+		font-size: 14px;
+		font-weight: var(--weight-semibold);
+		line-height: 1;
+		cursor: pointer;
+		transition-property: background-color, color, border-color;
+		transition-duration: 150ms;
+	}
+
+	.film-buttons button:hover {
+		background: var(--color-neon);
+		border-color: var(--color-neon);
+		color: var(--color-ink);
+	}
+
+	/* By night */
+	.nightgrid {
+		display: grid;
+		gap: var(--space-6);
+	}
+
+	.nightgrid h2 {
+		font-size: var(--text-display);
+	}
+
+	.nightgrid .lead {
+		margin-top: var(--space-5);
+	}
+
+	.nightgrid :global(.nightimg) {
+		aspect-ratio: 4 / 5;
+		height: auto;
+		background: var(--color-photo-night);
+	}
+
+	.facts {
+		margin-top: var(--space-6);
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: var(--space-5);
+	}
+
+	.facts dt {
+		font-size: var(--text-label);
+		font-weight: var(--weight-semibold);
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+		color: var(--color-muted-on-ink);
+	}
+
+	.facts dd {
+		font-weight: var(--weight-heavy);
+		font-size: 18px;
+		margin-top: var(--space-1);
+	}
+
+	/* The offer, on neon */
+	.offer {
+		--focus-ring: var(--color-ink);
+		background: var(--color-neon);
+		color: var(--color-ink);
+	}
+
+	.offer .head h2 {
+		font-size: clamp(46px, 7vw, 104px);
+		max-width: 14ch;
+	}
+
+	.cols {
+		display: grid;
+		border-top: 2px solid var(--color-ink);
+	}
+
+	.col {
+		padding: var(--space-6) 0;
+		border-bottom: 1px solid var(--color-line-on-paper);
+	}
+
+	.col h3 {
+		font-family: var(--font-display);
+		font-weight: var(--weight-regular);
+		font-size: 44px;
+		line-height: 0.95;
+		text-transform: uppercase;
+	}
+
+	.col .k {
+		margin-top: var(--space-3);
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		font-weight: var(--weight-semibold);
+		font-size: 13px;
+		letter-spacing: var(--tracking-label);
+		text-transform: uppercase;
+	}
+
+	.sw {
+		width: 26px;
+		height: 10px;
+		display: inline-block;
+	}
+
+	.sw.guest {
+		background: var(--color-neon);
+		box-shadow: inset 0 0 0 1.5px var(--color-ink);
+	}
+
+	.sw.plus {
+		background: var(--color-electric-blue);
+	}
+
+	.col p {
+		margin-top: var(--space-3);
+		max-width: 30ch;
+	}
+
+	.go {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-5);
+		margin-top: var(--space-7);
+	}
+
+	.offer .price {
+		font-size: 56px;
+	}
+
+	.offer .price small {
+		font-size: 13px;
+	}
+
+	.places {
+		font-weight: var(--weight-semibold);
+		font-size: 15px;
+	}
+
+	/* Stay */
+	.staygrid {
+		display: grid;
+		gap: var(--space-6);
+	}
+
+	.stay-head {
+		margin-bottom: var(--space-5);
+	}
+
+	.addr {
+		font-size: 20px;
+		font-weight: var(--weight-semibold);
+		line-height: 1.4;
+		margin-top: var(--space-5);
+	}
+
+	.btns {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-3);
+		margin-top: var(--space-6);
+	}
+
+	/* Partners: white tiles, as on the Partners page, so one logo file reads on both. */
+	.logos {
+		list-style: none;
+		padding: 0;
+		display: grid;
+		grid-template-columns: repeat(2, 1fr);
+		gap: var(--space-3);
+	}
+
+	.logos li {
+		aspect-ratio: 3 / 2;
+		display: grid;
+		grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+		background: var(--color-card);
+		color: var(--color-ink);
+	}
+
+	@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+		.logos li {
+			transition: transform var(--duration-press);
+		}
+
+		.logos li:hover {
+			transform: translateY(-3px);
+		}
+	}
+
+	.logos a,
+	.logos li > span,
+	.logos li > img {
+		display: grid;
+		grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+		place-items: center;
+		min-width: 0;
+		min-height: 0;
+		padding: var(--space-5);
+		text-decoration: none;
+	}
+
+	.logos img {
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+
+	.logos span {
+		font-family: var(--font-display);
+		font-size: 20px;
+		letter-spacing: 0.04em;
+		text-transform: uppercase;
+		text-align: center;
+		color: var(--color-ink);
+	}
+
+	.pnote {
+		margin-top: var(--space-4);
+		max-width: 65ch;
+		font-size: 14px;
+		color: var(--color-muted-on-ink);
+	}
+
+	/* Final call */
+	.final {
+		padding: var(--space-10) 0 var(--space-8);
+	}
+
+	.final h2 {
+		font-size: var(--text-display-final);
+	}
+
+	.final h2 span,
+	.final h2 em {
+		display: block;
+	}
+
+	.final h2 em {
+		font-style: normal;
+		color: var(--color-neon);
+	}
+
+	.final .lead {
+		font-size: 17px;
+	}
+
+	/* The call ends before the footer starts, so its button is the last thing asked. */
+	.final :global(footer) {
+		margin-top: var(--space-10);
+	}
+
+	/* Phone sign-up bar */
+	.sticky {
+		position: fixed;
+		z-index: 19;
+		left: 10px;
+		right: 10px;
+		bottom: calc(10px + env(safe-area-inset-bottom));
+		border-radius: var(--radius-float);
+		padding: 10px 10px 10px 16px;
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: var(--space-3);
+		transform: translateY(140%);
+		transition: transform 0.35s var(--ease-standard);
+	}
+
+	.sticky:global(.on) {
+		transform: none;
+	}
+
+	.sticky .price {
+		font-size: 24px;
+	}
+
+	.sticky .price small {
+		color: var(--color-muted-on-ink);
+	}
+
+	.sticky .btn {
+		height: 48px;
+		border-radius: var(--radius-control);
+		font-size: 16px;
+	}
+
+	/* Keep what the keyboard focuses clear of the phone sign-up bar (WCAG 2.4.11). */
+	@media (max-width: 899px) {
+		:global(html) {
+			scroll-padding-bottom: 104px;
+		}
+	}
+
+	@media (min-width: 900px) {
+		/* The stamp hangs off the photo's edge into the gap beside it. */
+		.stamp {
+			right: calc(-1 * var(--space-7));
+			bottom: var(--space-7);
+			padding: 18px 24px 20px;
+		}
+
+		.st-p {
+			font-size: 72px;
+		}
+
+		.st-k,
+		.st-w {
+			font-size: 13px;
+		}
+
+		/* Copy and the ticket line on the left, the form on the right. */
+		.su {
+			grid-template-columns: minmax(0, 1fr) minmax(0, 520px);
+			grid-template-areas: "copy form" "after form";
+			grid-template-rows: auto 1fr;
+			column-gap: var(--space-9);
+		}
+
+		.su-after {
+			align-self: start;
+		}
+
+		.su-form form {
+			padding: var(--space-6);
+		}
+
+		.panels {
+			height: calc(100vh - 290px);
+			min-height: 520px;
+		}
+
+		.p {
+			width: 60%;
+		}
+
+		.day {
+			clip-path: polygon(0 0, 96.7% 0, 70% 100%, 0 100%);
+		}
+
+		.night {
+			clip-path: polygon(29% 0, 100% 0, 100% 100%, 2.3% 100%);
+		}
+
+		.band {
+			grid-template-columns: auto auto auto 1fr auto auto;
+			gap: 44px;
+			align-items: stretch;
+			padding: 22px var(--pad);
+			min-height: 270px;
+		}
+
+		.b-wm {
+			font-size: 80px;
+		}
+
+		.b-wm small {
+			font-size: 13px;
+			margin-top: var(--space-3);
+			max-width: 20ch;
+		}
+
+		.b-vert {
+			display: block;
+			writing-mode: vertical-rl;
+			transform: rotate(180deg);
+			font-weight: var(--weight-semibold);
+			font-size: 14px;
+			letter-spacing: 0.04em;
+			line-height: 1.5;
+			text-transform: uppercase;
+			max-height: 280px;
+		}
+
+		.b-vert b {
+			font-weight: var(--weight-heavy);
+		}
+
+		.b-cat {
+			display: flex;
+			gap: 14px;
+		}
+
+		.b-cat .no {
+			writing-mode: vertical-rl;
+			font-family: var(--font-display);
+			font-size: 46px;
+			line-height: 1;
+		}
+
+		.b-cat .bx {
+			display: flex;
+			flex-direction: column;
+			gap: var(--space-2);
+			font-weight: var(--weight-heavy);
+			font-size: 12px;
+			letter-spacing: 0.08em;
+			padding-top: var(--space-1);
+		}
+
+		.b-cat .bx span {
+			border: 1.5px solid var(--color-ink);
+			padding: 3px 7px;
+			text-align: center;
+		}
+
+		.b-list {
+			gap: 18px;
+		}
+
+		.b-list i {
+			font-size: 13px;
+		}
+
+		.b-list span {
+			font-size: 17px;
+		}
+
+		.b-side {
+			display: block;
+		}
+
+		.b-no {
+			display: none;
+		}
+
+		.b-count b {
+			font-size: 96px;
+			text-align: left;
+		}
+
+		.b-count small {
+			margin-top: 10px;
+			font-size: 13px;
+			text-align: left;
+		}
+
+		.b-foot {
+			display: none;
+		}
+
+		.b-buy {
+			display: flex;
+			flex-direction: column;
+			justify-content: space-between;
+			align-items: flex-end;
+			min-width: 220px;
+		}
+
+		.b-buy :global(.bars.big) {
+			width: 150px;
+			height: 80px;
+		}
+
+		.b-buy .price {
+			font-size: 40px;
+			text-align: right;
+		}
+
+		.b-buy .price small {
+			font-size: 13px;
+		}
+
+		.b-go {
+			display: flex;
+			flex-direction: column;
+			align-items: flex-end;
+			gap: var(--space-2);
+		}
+
+		.b-go .night-link {
+			max-width: 24ch;
+			text-align: right;
+			color: var(--color-ink);
+		}
+
+		.buy-m {
+			display: none;
+		}
+
+		/* The copy sits level with the middle of the photo, not under a tall empty block of ink. */
+		.nightgrid {
+			grid-template-columns: 1.1fr 1fr;
+			gap: var(--space-9);
+			align-items: center;
+		}
+
+		.cols {
+			grid-template-columns: repeat(3, 1fr);
+		}
+
+		.col {
+			padding: var(--space-6) var(--space-6) var(--space-7) 0;
+			border-bottom: 0;
+			border-right: 1px solid var(--color-line-on-paper);
+		}
+
+		.col + .col {
+			padding-left: var(--space-6);
+		}
+
+		.col:last-child {
+			border-right: 0;
+		}
+
+		.staygrid {
+			grid-template-columns: 1fr 1fr;
+			gap: var(--space-9);
+		}
+
+		.logos {
+			grid-template-columns: repeat(5, 1fr);
+		}
+
+		.sticky {
+			display: none;
+		}
+	}
+</style>

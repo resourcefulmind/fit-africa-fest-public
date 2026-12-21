@@ -1,0 +1,246 @@
+---
+import { PAGES, SWEAT_PASS_PATH } from "../../lib/site";
+import Logo from "./Logo.astro";
+---
+
+{/* Floating glass navigation. On phones the links sit behind a menu button
+    that opens with no JavaScript, and a short Sign up button stays in reach;
+    on desktop the links show inline in the pill. */}
+<header class="nav glass">
+	<a class="w" href="/"><Logo kind="icon" class="w-icon" />Fit Africa Fest</a>
+	<nav aria-label="Main">
+		<ul class="links">
+			{PAGES.map((p) => <li><a href={p.href}>{p.name}</a></li>)}
+		</ul>
+		<details class="menu">
+			<summary>
+				<span class="bars" aria-hidden="true"><i></i><i></i></span>
+				<span class="visually-hidden">Menu</span>
+			</summary>
+			<ul class="glass">
+				{PAGES.map((p) => <li><a href={p.href}>{p.name}</a></li>)}
+			</ul>
+		</details>
+	</nav>
+	<a class="c" href={SWEAT_PASS_PATH}><span class="c-short">Sign up</span><span class="c-long">Sign up free</span></a>
+</header>
+
+<style>
+	.nav {
+		position: fixed;
+		z-index: 20;
+		top: 12px;
+		left: 12px;
+		right: 12px;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-5);
+		padding: 8px 8px 8px 16px;
+		border-radius: 16px;
+	}
+
+	.w {
+		font-family: var(--font-display);
+		font-size: 17px;
+		letter-spacing: 0.03em;
+		text-transform: uppercase;
+		text-decoration: none;
+		min-height: 44px;
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+	}
+
+	.w :global(.w-icon) {
+		height: 22px;
+	}
+
+	ul {
+		list-style: none;
+		padding: 0;
+		margin: 0;
+	}
+
+	.links {
+		display: none;
+		gap: 26px;
+		font-weight: var(--weight-semibold);
+		font-size: 15px;
+	}
+
+	.links a {
+		text-decoration: none;
+		opacity: 0.92;
+	}
+
+	.links a:hover {
+		opacity: 1;
+		text-decoration: underline;
+		text-underline-offset: 4px;
+	}
+
+	.menu summary {
+		list-style: none;
+		cursor: pointer;
+		width: 44px;
+		height: 44px;
+		display: grid;
+		place-items: center;
+		border-radius: 10px;
+		background: rgba(255, 255, 255, 0.14);
+	}
+
+	/* Two bars on the logo's lean (the letters are sheared by 204/512, about
+	   21.7 degrees), so the top bar sits a little right of the bottom one.
+	   Open, they turn into a cross that closes the menu. */
+	.bars {
+		position: relative;
+		width: 22px;
+		height: 13px;
+	}
+
+	.bars i {
+		position: absolute;
+		left: 1px;
+		width: 20px;
+		height: 3px;
+		background: currentColor;
+		transition: transform 200ms var(--ease-standard);
+	}
+
+	.bars i:first-child {
+		top: 0;
+		transform: translateX(2px) skewX(-21.7deg);
+	}
+
+	/* The shorter bottom bar keeps the pair from reading as an equals sign. */
+	.bars i:last-child {
+		top: 10px;
+		transform: translateX(-6px) scaleX(0.6) skewX(-21.7deg);
+	}
+
+	.menu[open] .bars i:first-child {
+		transform: translateY(5px) rotate(45deg);
+	}
+
+	.menu[open] .bars i:last-child {
+		transform: translateY(-5px) rotate(-45deg);
+	}
+
+	/* High-contrast themes drop backgrounds, so the bars take the button text
+	   colour themselves. */
+	@media (forced-colors: active) {
+		.bars i {
+			forced-color-adjust: none;
+			background: ButtonText;
+		}
+	}
+
+	.menu summary::-webkit-details-marker {
+		display: none;
+	}
+
+	.menu ul {
+		position: absolute;
+		top: calc(100% + 8px);
+		left: 0;
+		right: 0;
+		display: grid;
+		padding: var(--space-2);
+		border-radius: var(--radius-float);
+		/* A blur inside the blurred bar cannot reach the page behind it, so
+		   the dropped list is solid or the page text shows through. */
+		background: var(--color-ink);
+	}
+
+	.menu a {
+		display: flex;
+		align-items: center;
+		min-height: 48px;
+		padding: 0 var(--space-4);
+		font-weight: var(--weight-semibold);
+		font-size: 17px;
+		text-decoration: none;
+	}
+
+	.c {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		background: var(--color-neon);
+		color: var(--color-ink);
+		padding: 0 14px;
+		border-radius: 11px;
+		font-weight: var(--weight-heavy);
+		font-size: 14px;
+		text-decoration: none;
+		white-space: nowrap;
+	}
+
+	.c-long {
+		display: none;
+	}
+
+	@media (max-width: 899px) {
+		.nav {
+			gap: var(--space-2);
+		}
+
+		.w {
+			margin-right: auto;
+			white-space: nowrap;
+		}
+	}
+
+	/* The smallest phones: a size down so the name, menu and Tickets share
+	   one line. */
+	@media (max-width: 339px) {
+		.w {
+			font-size: 15px;
+		}
+
+		.w :global(.w-icon) {
+			height: 20px;
+		}
+
+		.c {
+			padding: 0 12px;
+		}
+	}
+
+	@media (min-width: 900px) {
+		.nav {
+			left: 50%;
+			right: auto;
+			transform: translateX(-50%);
+			/* Centred from the middle, it would otherwise fit itself into the right half and wrap the name. */
+			width: max-content;
+			top: 22px;
+			padding: 9px 9px 9px 22px;
+			border-radius: var(--radius-float);
+			gap: 28px;
+		}
+
+		.links {
+			display: flex;
+		}
+
+		.menu {
+			display: none;
+		}
+
+		.c {
+			min-height: 0;
+			padding: 10px 16px;
+		}
+
+		.c-short {
+			display: none;
+		}
+
+		.c-long {
+			display: inline;
+		}
+	}
+</style>
