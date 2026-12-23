@@ -38,3 +38,7 @@ The Worker tests need no keys. Running the site locally and deploying it are cov
 How it was built, and why, is in the essay [How I built a Lagos festival's ticketing for $12](https://www.opeyemibangkok.com/blog/lagos-festival-ticketing-for-12).
 
 The festival is over, and this copy is not maintained.
+
+## Licence
+
+The code is under the MIT licence, in `LICENSE`. The festival's name, film and photos are not part of that licence.
